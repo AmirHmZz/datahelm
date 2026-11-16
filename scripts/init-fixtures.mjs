@@ -105,11 +105,22 @@ for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 1000));
   }
 }
-for (const shard of ["shard1", "shard2"]) {
-  const count = Number(
-    shell(shard, "db.getSiblingDB('fixture').events.countDocuments({})").trim(),
+// Migration metadata can become visible before physical range deletion finishes.
+// Keep the strict distribution assertion, allowing the disposable shards to settle.
+for (let attempt = 0; attempt < 30; attempt++) {
+  const counts = ["shard1", "shard2"].map((shard) =>
+    Number(
+      shell(
+        shard,
+        "db.getSiblingDB('fixture').events.countDocuments({})",
+      ).trim(),
+    ),
   );
-  if (count !== 1)
-    throw new Error(`Expected one physical fixture document on ${shard}`);
+  if (counts.every((count) => count === 1)) break;
+  if (attempt === 29)
+    throw new Error(
+      `Expected one physical fixture document on each shard; found ${counts.join(", ")}`,
+    );
+  await new Promise((resolve) => setTimeout(resolve, 500));
 }
 console.log("Fixture data is distributed across both shards.");

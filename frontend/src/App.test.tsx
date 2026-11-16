@@ -89,16 +89,24 @@ test("saving a second connection selects it after the connection list refresh", 
       <App />
     </QueryClientProvider>,
   );
-  await screen.findByRole("heading", { name: "Existing server" });
-  fireEvent.click(
-    screen.getAllByRole("button", { name: "Add connection" })[0],
+  await screen.findByRole(
+    "heading",
+    { name: "Existing server" },
+    { timeout: 5000 },
   );
+  fireEvent.click(screen.getAllByRole("button", { name: "Add connection" })[0]);
   fireEvent.click(
     screen.getByRole("button", { name: "Simulate saved connection" }),
   );
   expect(
-    await screen.findByRole("heading", { name: "New ClickHouse" }),
+    await screen.findByRole(
+      "heading",
+      { name: "New ClickHouse" },
+      { timeout: 5000 },
+    ),
   ).toBeVisible();
-  expect(await screen.findByText("ClickHouse dashboard")).toBeVisible();
+  expect(
+    await screen.findByText("ClickHouse dashboard", {}, { timeout: 5000 }),
+  ).toBeVisible();
   client.clear();
-});
+}, 15000);

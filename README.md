@@ -5,7 +5,7 @@
   <img src="frontend/public/graphics/logos/datahelm-light.svg" alt="DataHelm." width="300" />
 </picture>
 
-A self-hosted MongoDB 8+ and ClickHouse 26.8+ administration dashboard. Rust/Axum serves a React, shadcn/ui, and Tailwind frontend. Supports encrypted saved connections, TLS, SSH tunnels, database metadata, users and roles, active operations, topology, and seven days of metrics. MongoDB also supports node-specific profiling. Atlas and ClickHouse Cloud administration, document/data editing, arbitrary SQL, and database/table mutations are outside this release.
+A self-hosted MongoDB 8+ and ClickHouse 26.8+ administration dashboard. Rust/Axum serves a React, shadcn/ui, and Tailwind frontend. Supports encrypted saved connections, TLS, SSH tunnels, database metadata, users and roles, active operations, topology, and seven days of metrics. MongoDB also supports node-specific profiling and database copying with destination replacement. Atlas and ClickHouse Cloud administration, document/data editing, arbitrary SQL, and other database/table mutations are outside this release.
 
 ## Start with Docker
 
@@ -67,7 +67,25 @@ The secret variables also accept values without `_FILE` for environments with a 
 - Telemetry samples enabled connections every five seconds with bounded concurrency. Slow/unreachable servers may delay samples. History is retained for seven days; longer chart ranges use minute or fifteen-minute buckets. Missing fields, outages, counter resets, and source changes appear as gaps.
 - Current operations are scoped to the connected node, including local router operations on `mongos`. Cancellation is manual, requires confirmation, and rechecks a short-lived encrypted operation reference on its original node. Internal and DataHelm operations are excluded from cancellation.
 - Profiling is node-specific. To change a replica-set member's profiler, save a single-host connection with direct mode enabled. `mongos` cannot store profiler records; use its recent diagnostic slow log or a direct `mongod` connection. One-click enable uses level 1 and preserves sampling/filter settings. Changing `slowms` also affects that node's diagnostic slow logging. Query contents remain in MongoDB; DataHelm does not persist profile/log payloads.
-- Database/collection metadata and built-in roles are read-only. Administrative changes are recorded in `/api/v1/audit` without passwords or query bodies.
+- Database/collection browsing and built-in roles are read-only. The explicit database-copy action can replace a destination database. Administrative changes are recorded in `/api/v1/audit` without passwords or query bodies.
+
+### Copy a MongoDB database
+
+On **Databases**, select the source database and choose **Copy database**. Select a saved MongoDB destination connection, enter an existing or new destination database name, and type that name again to confirm. After read-only preflight checks, DataHelm drops the entire destination database and copies documents, indexes, collection settings, and views. Destination-only collections disappear. Saved TLS and SSH settings work on both connections; document contents stream as BSON through the backend and are not stored in SQLite or temporary dump files.
+
+**Replacement is destructive.** There is no automatic backup, rollback, cancellation, retry, or resume. A failed copy can leave the destination empty or partially populated. A drop or insert timeout may mean the server applied the operation without acknowledging it. The status records whether replacement began. Source document writes may continue, but this is a best-effort logical copy, not a consistent snapshot or live synchronization. Avoid source schema changes and external destination writes until completion. Successful completion means the planned operations finished, not that the result represents one instant in the source.
+
+Only one copy runs at a time. Closing the page does not stop it; progress and the latest 20 results appear on the Databases page for either connection. Editing or deleting either saved connection is blocked while its copy is active. An application restart marks unfinished copies interrupted; start a new copy explicitly after inspecting the destination.
+
+Preflight checks include source metadata/index/read access, destination resource-level privileges, and collection UUID comparison to reject self-copy through separate saved connections or aliases. Unverifiable identity, missing sources, unsupported settings/indexes, encrypted collections, and the `admin`, `config`, and `local` databases are rejected before replacement. Collection and index metadata are each limited to 16 MiB; larger catalogs fail explicitly. MongoDB still enforces permissions and compatibility when commands execute, and later failures can occur after replacement starts.
+
+Ordinary, empty, capped, clustered, and time-series collections are supported. Time-series measurements are copied logically and views are recreated; internal system collections, profiler/history data, collection UUIDs, database users/roles, and server/sharding configuration are excluded. Destination users and roles remain unchanged. A sharded source's logical data can be copied, but shard keys, chunks, and placement are not replicated. The source account needs `listCollections`, `listIndexes`, and `find` on the copied collections. Destination access needs `listCollections`, `dropDatabase`, `createCollection`, `insert`, `createIndex` where indexes are copied, and `bypassDocumentValidation` for collections with validators (including historical documents that no longer satisfy them). Destination preflight reads `connectionStatus` with privileges; no write probes or privilege elevation are performed.
+
+Physical time-series buckets are regenerated. MongoDB 9's version-specific `fixedBucketing` flag is omitted on older destinations while portable time/meta fields, granularity, bucket span/rounding, and expiry settings are preserved. Copies to MongoDB 9 explicitly retain legacy bucketing behavior for older sources.
+
+Copying views additionally requires database-wide `find` on the destination so their pipelines can read their referenced collections. Unknown permissions are rejected during preflight.
+
+The authenticated API exposes `POST /api/v1/database-copies` (source/destination saved connection IDs, database names, and exact destination-name confirmation), returning HTTP 202 with a job; `GET /api/v1/database-copies` lists recent jobs and `GET /api/v1/database-copies/{id}` returns status. Mutations use the existing session, origin, and CSRF protections. Job records and audits contain metadata and sanitized errors, never document bodies or credentials.
 
 ## ClickHouse access and behavior
 

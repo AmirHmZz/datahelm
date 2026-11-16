@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
+import { validateDatabaseCopies } from "./validate-database-copies.mjs";
 const base = process.env.DATAHELM_E2E_URL || "http://localhost:18080";
 const password = readFileSync(
   process.env.DATAHELM_E2E_PASSWORD_FILE ||
@@ -127,6 +128,7 @@ for (const [version, port] of [
   await api(path("profiler"), "PUT", { db, enabled: true, slow_ms: 0 });
   await api(path(`profiles?db=${db}`));
   await api(path("profiler"), "PUT", { db, enabled: false });
+  await validateDatabaseCopies({ api, version, config, sourceId: id, sourceDb: db });
   await api(path("users"), "DELETE", { db, name: user });
   await api(path("roles"), "DELETE", { db, name: role });
   await api(`/connections/${id}`, "DELETE");

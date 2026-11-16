@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { resolve } from "node:path";
+import { waitForDatabaseCopy } from "./validate-database-copies.mjs";
 const base = process.env.DATAHELM_E2E_URL || "http://localhost:8080";
 const password = readFileSync(
   process.env.DATAHELM_E2E_PASSWORD_FILE ||
@@ -150,6 +151,24 @@ const standalone = (
     monitoring: false,
   })
 ).id;
+for (const [source, destination, sourceDb, destinationDb] of [
+  [sid, id, "fixture", "datahelm_ssh_copy"],
+  [id, standalone, "datahelm_ssh_copy", "datahelm_ssh_copy"],
+]) {
+  const queued = await api("/database-copies", "POST", {
+    source_connection_id: source,
+    source_database: sourceDb,
+    destination_connection_id: destination,
+    destination_database: destinationDb,
+    confirmation: destinationDb,
+  });
+  const job = await waitForDatabaseCopy(api, queued);
+  if (job.status !== "succeeded" || job.documents_copied !== "2")
+    throw new Error(`SSH/sharded database copy failed: ${JSON.stringify(job)}`);
+}
+console.log(
+  "Database copying through sharded/replica-set SSH connections passed",
+);
 const code =
   "db.getSiblingDB('cancel_fixture').events.insertOne({n:1}); db.getSiblingDB('cancel_fixture').events.aggregate([{$project:{value:{$function:{body:function(){const t=Date.now();while(Date.now()-t<30000){};return 1;},args:[],lang:'js'}}}}],{comment:'datahelm-cancel-validation'}).toArray()";
 const operationProcess = spawn(

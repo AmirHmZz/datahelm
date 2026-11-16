@@ -18,9 +18,9 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, OnceCell};
 
-struct Entry {
-    client: Client,
-    options: ClientOptions,
+pub(crate) struct Entry {
+    pub(crate) client: Client,
+    pub(crate) options: ClientOptions,
     _tunnel: Option<Tunnel>,
     _files: RuntimeFiles,
 }
@@ -35,9 +35,10 @@ impl Drop for RuntimeFiles {
 type Entries = HashMap<String, Arc<OnceCell<Arc<Entry>>>>;
 pub struct MongoProvider {
     clients: Mutex<Entries>,
+    pub(crate) copy_gate: Mutex<()>,
     runtime: String,
 }
-fn error(e: mongodb::error::Error) -> String {
+pub(crate) fn error(e: mongodb::error::Error) -> String {
     use mongodb::error::ErrorKind;
     match e.kind.as_ref() {
         ErrorKind::Command(c) if c.code == 13 => {
@@ -120,6 +121,7 @@ impl MongoProvider {
     pub fn new(runtime: String) -> Self {
         Self {
             clients: Mutex::new(HashMap::new()),
+            copy_gate: Mutex::new(()),
             runtime,
         }
     }
@@ -283,7 +285,7 @@ impl MongoProvider {
         }
         Ok(Arc::new(entry))
     }
-    async fn entry(&self, store: &Store, id: &str) -> Result<Arc<Entry>, String> {
+    pub(crate) async fn entry(&self, store: &Store, id: &str) -> Result<Arc<Entry>, String> {
         let cell = self
             .clients
             .lock()

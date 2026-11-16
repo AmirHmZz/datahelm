@@ -83,10 +83,12 @@ struct ApiDoc;
 pub fn openapi() -> utoipa::openapi::OpenApi {
     let mut api = ApiDoc::openapi();
     api.merge(crate::clickhouse_api::openapi());
+    api.merge(crate::database_copy::CopyApi::openapi());
     api
 }
 pub fn router(state: AppState) -> Router {
     let protected = Router::new()
+        .merge(crate::database_copy::router())
         .merge(crate::clickhouse_api::router())
         .route("/auth/session", get(session))
         .route("/auth/logout", post(logout))
@@ -251,6 +253,8 @@ async fn update_connection(
     Path(id): Path<String>,
     Json(mut c): Json<ConnectionConfig>,
 ) -> ApiResult<Json<Value>> {
+    let _copy_gate = s.provider.copy_gate.lock().await;
+    crate::database_copy::ensure_connection_idle(&s.store, &id).await?;
     let lock = s.clickhouse.mutation_lock(&id).await;
     let _guard = lock.lock().await;
     let old = s.store.config(&id).await?;
@@ -274,6 +278,8 @@ async fn delete_connection(
     State(s): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    let _copy_gate = s.provider.copy_gate.lock().await;
+    crate::database_copy::ensure_connection_idle(&s.store, &id).await?;
     let lock = s.clickhouse.mutation_lock(&id).await;
     let _guard = lock.lock().await;
     s.store.config(&id).await?;

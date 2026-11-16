@@ -34,6 +34,7 @@ import { Button } from "./components/ui/button";
 import { Dialog } from "./components/ui/dialog";
 import { SelectControl } from "./components/ui/select";
 import AccessEditor from "./AccessEditor";
+import DatabaseCopy from "./DatabaseCopy";
 import { Empty, ErrorBox, Loading } from "./App";
 import {
   formatBytes,
@@ -418,6 +419,7 @@ export function Catalog({ id }: { id: string }) {
   if (databases.isPending) return <Loading />;
   return (
     <>
+      <DatabaseCopy key={id} id={id} database={db} />
       <ErrorBox error={databases.error} />
       <div className="catalog-layout">
         <Card

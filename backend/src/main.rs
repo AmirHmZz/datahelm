@@ -7,6 +7,7 @@ mod clickhouse;
 mod clickhouse_api;
 mod clickhouse_model;
 mod crypto;
+mod database_copy;
 #[cfg(test)]
 mod integration;
 mod model;
@@ -46,6 +47,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let url =
         std::env::var("DATAHELM_DATABASE_URL").unwrap_or_else(|_| "sqlite://datahelm.db".into());
     let store = Store::new(&url, vault).await?;
+    database_copy::interrupt_unfinished(&store).await?;
     // Validate every encrypted record before accepting requests; a wrong key fails startup.
     store.list().await?;
     let username = std::env::var("DATAHELM_ADMIN_USERNAME").unwrap_or_else(|_| "admin".into());

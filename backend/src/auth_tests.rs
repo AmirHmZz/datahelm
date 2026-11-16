@@ -79,6 +79,152 @@ async fn request(
 }
 
 #[tokio::test]
+async fn database_copy_api_requires_auth_csrf_and_rejects_active_connection_changes() {
+    let state = state().await;
+    let (session, cookie) = auth::change_password(
+        &state,
+        "admin",
+        PasswordChange {
+            current_password: "temporary-password-123".into(),
+            new_password: "changed-password-456".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let app = api::router(state.clone());
+    let input = json!({"source_connection_id":"a","source_database":"app","destination_connection_id":"b","destination_database":"app","confirmation":"app"});
+    assert_eq!(
+        request(&app, "/database-copies", "GET", "", "", "", json!(null))
+            .await
+            .0,
+        401
+    );
+    assert_eq!(
+        request(
+            &app,
+            "/database-copies",
+            "POST",
+            &cookie,
+            "",
+            "https://helm.example",
+            input.clone()
+        )
+        .await
+        .0,
+        403
+    );
+    assert_eq!(
+        request(
+            &app,
+            "/database-copies",
+            "POST",
+            &cookie,
+            &session.csrf_token,
+            "https://evil.example",
+            input.clone()
+        )
+        .await
+        .0,
+        403
+    );
+    assert_eq!(
+        request(
+            &app,
+            "/database-copies",
+            "GET",
+            &cookie,
+            "",
+            "",
+            json!(null)
+        )
+        .await
+        .1,
+        json!([])
+    );
+    assert_eq!(
+        request(
+            &app,
+            "/database-copies/unknown",
+            "GET",
+            &cookie,
+            "",
+            "",
+            json!(null)
+        )
+        .await
+        .0,
+        404
+    );
+    let mut invalid = input.clone();
+    invalid["destination_database"] = json!("admin");
+    invalid["confirmation"] = json!("admin");
+    assert_eq!(
+        request(
+            &app,
+            "/database-copies",
+            "POST",
+            &cookie,
+            &session.csrf_token,
+            "https://helm.example",
+            invalid
+        )
+        .await
+        .0,
+        400
+    );
+    let mut invalid = input;
+    invalid["confirmation"] = json!("APP");
+    assert_eq!(
+        request(
+            &app,
+            "/database-copies",
+            "POST",
+            &cookie,
+            &session.csrf_token,
+            "https://helm.example",
+            invalid
+        )
+        .await
+        .0,
+        400
+    );
+    sqlx::query("INSERT INTO database_copies VALUES('job','a','b','running',1,'{}')")
+        .execute(&state.store.pool)
+        .await
+        .unwrap();
+    for method in ["PUT", "DELETE"] {
+        assert_eq!(
+            request(
+                &app,
+                "/connections/a",
+                method,
+                &cookie,
+                &session.csrf_token,
+                "https://helm.example",
+                json!({"name":"changed","hosts":"localhost:27017"})
+            )
+            .await
+            .0,
+            409
+        );
+        assert_eq!(
+            request(
+                &app,
+                "/connections/b",
+                method,
+                &cookie,
+                &session.csrf_token,
+                "https://helm.example",
+                json!({"name":"changed","hosts":"localhost:27017"})
+            )
+            .await
+            .0,
+            409
+        );
+    }
+}
+
+#[tokio::test]
 async fn forced_password_change_enforces_api_csrf_and_revokes_sessions() {
     let state = state().await;
     let (session, cookie) = auth::login(&state, "admin", "temporary-password-123")
@@ -90,6 +236,8 @@ async fn forced_password_change_enforces_api_csrf_and_revokes_sessions() {
     assert!(session.must_change_password);
     let app = api::router(state.clone());
     for path in [
+        "/database-copies",
+        "/database-copies/example",
         "/connections/example/clickhouse/users",
         "/connections/example/clickhouse/grants",
         "/connections/example/clickhouse/queries",

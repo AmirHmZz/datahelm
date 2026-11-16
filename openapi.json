@@ -1884,6 +1884,87 @@
           }
         }
       }
+    },
+    "/api/v1/database-copies": {
+      "get": {
+        "tags": [],
+        "operationId": "list",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CopyJob"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "start",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopyJob"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/database-copies/{id}": {
+      "get": {
+        "tags": [],
+        "operationId": "status",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopyJob"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2139,6 +2220,137 @@
             "type": "string"
           }
         }
+      },
+      "CopyJob": {
+        "type": "object",
+        "required": [
+          "id",
+          "source_connection_id",
+          "source_connection_name",
+          "source_database",
+          "destination_connection_id",
+          "destination_connection_name",
+          "destination_database",
+          "status",
+          "phase",
+          "documents_copied",
+          "collections_completed",
+          "collections_total",
+          "destination_drop_started",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "collections_completed": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "collections_total": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "current_collection": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "destination_connection_id": {
+            "type": "string"
+          },
+          "destination_connection_name": {
+            "type": "string"
+          },
+          "destination_database": {
+            "type": "string"
+          },
+          "destination_drop_started": {
+            "type": "boolean",
+            "description": "Set durably before issuing dropDatabase; a timeout leaves its outcome uncertain."
+          },
+          "documents_copied": {
+            "type": "string",
+            "description": "Decimal string to retain integer precision in browsers."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "source_connection_id": {
+            "type": "string"
+          },
+          "source_connection_name": {
+            "type": "string"
+          },
+          "source_database": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CopyStatus"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CopyRequest": {
+        "type": "object",
+        "required": [
+          "source_connection_id",
+          "source_database",
+          "destination_connection_id",
+          "destination_database",
+          "confirmation"
+        ],
+        "properties": {
+          "confirmation": {
+            "type": "string"
+          },
+          "destination_connection_id": {
+            "type": "string"
+          },
+          "destination_database": {
+            "type": "string"
+          },
+          "source_connection_id": {
+            "type": "string"
+          },
+          "source_database": {
+            "type": "string"
+          }
+        }
+      },
+      "CopyStatus": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "succeeded",
+          "failed",
+          "interrupted"
+        ]
       },
       "DatabaseEngine": {
         "type": "string",

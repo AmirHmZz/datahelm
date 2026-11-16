@@ -628,6 +628,38 @@ export interface paths {
         patch: operations["update_user"];
         trace?: never;
     };
+    "/api/v1/database-copies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list"];
+        put?: never;
+        post: operations["start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/database-copies/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -699,6 +731,42 @@ export interface components {
             latency_ms?: number | null;
             status: string;
         };
+        CopyJob: {
+            /** Format: int32 */
+            collections_completed: number;
+            /** Format: int32 */
+            collections_total: number;
+            /** Format: int64 */
+            created_at: number;
+            current_collection?: string | null;
+            destination_connection_id: string;
+            destination_connection_name: string;
+            destination_database: string;
+            /** @description Set durably before issuing dropDatabase; a timeout leaves its outcome uncertain. */
+            destination_drop_started: boolean;
+            /** @description Decimal string to retain integer precision in browsers. */
+            documents_copied: string;
+            error?: string | null;
+            /** Format: int64 */
+            finished_at?: number | null;
+            id: string;
+            phase: string;
+            source_connection_id: string;
+            source_connection_name: string;
+            source_database: string;
+            status: components["schemas"]["CopyStatus"];
+            /** Format: int64 */
+            updated_at: number;
+        };
+        CopyRequest: {
+            confirmation: string;
+            destination_connection_id: string;
+            destination_database: string;
+            source_connection_id: string;
+            source_database: string;
+        };
+        /** @enum {string} */
+        CopyStatus: "queued" | "running" | "succeeded" | "failed" | "interrupted";
         /** @enum {string} */
         DatabaseEngine: "mongodb" | "clickhouse";
         DatabaseRow: {
@@ -2235,6 +2303,81 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+        };
+    };
+    list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CopyJob"][];
+                };
+            };
+        };
+    };
+    start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CopyRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CopyJob"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CopyJob"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
