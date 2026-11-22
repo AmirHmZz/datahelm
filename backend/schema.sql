@@ -14,3 +14,23 @@ CREATE TABLE IF NOT EXISTS database_copies (
     payload TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS database_copies_one_active ON database_copies((1)) WHERE status IN ('queued','running');
+CREATE TABLE IF NOT EXISTS mcp_credentials (
+    instance_id TEXT NOT NULL,
+    auth_database TEXT NOT NULL,
+    username TEXT NOT NULL,
+    sealed BLOB NOT NULL,
+    revision TEXT NOT NULL,
+    PRIMARY KEY(instance_id, auth_database, username)
+);
+CREATE TABLE IF NOT EXISTS mcp_tokens (
+    id TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    recipient TEXT NOT NULL,
+    instance_id TEXT NOT NULL,
+    auth_database TEXT NOT NULL,
+    username TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS mcp_binding ON mcp_tokens(instance_id, auth_database, username);

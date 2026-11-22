@@ -30,6 +30,7 @@ vi.mock("./ConnectionEditor", () => ({
 }));
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, "", "/");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -91,7 +92,7 @@ test("saving a second connection selects it after the connection list refresh", 
   );
   await screen.findByRole(
     "heading",
-    { name: "Existing server" },
+    { name: "Database instances" },
     { timeout: 5000 },
   );
   fireEvent.click(screen.getAllByRole("button", { name: "Add connection" })[0]);

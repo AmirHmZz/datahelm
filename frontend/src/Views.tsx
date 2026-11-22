@@ -212,7 +212,11 @@ export function Overview({
           action={<HardDrive size={14} className="text-muted-foreground" />}
         >
           {data.length ? (
-            <Chart data={charts} field="memory_mb" color="#92a8ff" />
+            <Chart
+              data={charts}
+              field="memory_mb"
+              color="var(--chart-secondary)"
+            />
           ) : (
             <Empty
               title="No memory samples"
@@ -333,7 +337,7 @@ export function Overview({
 function Chart({
   data,
   field,
-  color = "#52d9a2",
+  color = "var(--primary)",
 }: {
   data: any[];
   field: string;
@@ -1189,9 +1193,11 @@ function ServerIcon() {
 export function Access({
   id,
   notify,
+  onIssueToken,
 }: {
   id: string;
   notify: (s: string) => void;
+  onIssueToken?: (user: string, database: string) => void;
 }) {
   const cache = useQueryClient();
   const capabilities = useQuery({
@@ -1415,7 +1421,7 @@ export function Access({
         open={!!target}
         onOpenChange={(v) => !v && setTarget(undefined)}
         title={`Delete this ${noun}?`}
-        description={`Remove ${target?.user || target?.role} from ${target?.db}. This changes MongoDB access immediately.`}
+        description={`Remove ${target?.user || target?.role} from ${target?.db}. ${noun === "user" ? "This also revokes MCP tokens issued for this user." : "This changes MongoDB access immediately."}`}
       >
         <div className="form-footer">
           <Button variant="outline" onClick={() => setTarget(undefined)}>
@@ -1450,6 +1456,7 @@ export function Access({
         <AccessDetails
           value={details}
           kind={noun}
+          onIssueToken={onIssueToken}
           onClose={() => setDetails(undefined)}
         />
       )}
@@ -1460,10 +1467,12 @@ function AccessDetails({
   value,
   kind,
   onClose,
+  onIssueToken,
 }: {
   value: any;
   kind: string;
   onClose: () => void;
+  onIssueToken?: (user: string, database: string) => void;
 }) {
   const detail = value[kind === "user" ? "users" : "roles"]?.[0];
   return (
@@ -1501,6 +1510,16 @@ function AccessDetails({
         </div>
       )}
       <pre>{JSON.stringify(detail || value, null, 2)}</pre>
+      {kind === "user" &&
+        detail?.user &&
+        detail.db !== "$external" &&
+        onIssueToken && (
+          <div className="form-footer">
+            <Button onClick={() => onIssueToken(detail.user, detail.db)}>
+              Issue MCP token
+            </Button>
+          </div>
+        )}
     </Dialog>
   );
 }

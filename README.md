@@ -5,7 +5,7 @@
   <img src="frontend/public/graphics/logos/datahelm-light.svg" alt="DataHelm." width="300" />
 </picture>
 
-A self-hosted MongoDB 8+ and ClickHouse 26.8+ administration dashboard. Rust/Axum serves a React, shadcn/ui, and Tailwind frontend. Supports encrypted saved connections, TLS, SSH tunnels, database metadata, users and roles, active operations, topology, and seven days of metrics. MongoDB also supports node-specific profiling and database copying with destination replacement. Atlas and ClickHouse Cloud administration, document/data editing, arbitrary SQL, and other database/table mutations are outside this release.
+A self-hosted MongoDB 8+ and ClickHouse 26.8+ administration dashboard. Rust/Axum serves a React, shadcn/ui, and Tailwind frontend. Supports encrypted saved connections, TLS, SSH tunnels, database metadata, users and roles, active operations, topology, and seven days of metrics. MongoDB also supports node-specific profiling, database copying with destination replacement, and a native MCP endpoint with access governed by MongoDB grants.
 
 ## Start with Docker
 
@@ -68,6 +68,14 @@ The secret variables also accept values without `_FILE` for environments with a 
 - Current operations are scoped to the connected node, including local router operations on `mongos`. Cancellation is manual, requires confirmation, and rechecks a short-lived encrypted operation reference on its original node. Internal and DataHelm operations are excluded from cancellation.
 - Profiling is node-specific. To change a replica-set member's profiler, save a single-host connection with direct mode enabled. `mongos` cannot store profiler records; use its recent diagnostic slow log or a direct `mongod` connection. One-click enable uses level 1 and preserves sampling/filter settings. Changing `slowms` also affects that node's diagnostic slow logging. Query contents remain in MongoDB; DataHelm does not persist profile/log payloads.
 - Database/collection browsing and built-in roles are read-only. The explicit database-copy action can replace a destination database. Administrative changes are recorded in `/api/v1/audit` without passwords or query bodies.
+
+### MongoDB MCP access
+
+Open **MCP Access** to issue a token for a named recipient. Select a saved MongoDB instance and a SCRAM user on that instance. Datahelm encrypts passwords entered when creating or changing MongoDB users. For an existing user, enter their current password once during issuance. Datahelm reuses the instance's SSH, TLS, and topology settings and authenticates separately as the selected user.
+
+Configure the client for **Streamable HTTP** at `https://your-datahelm-host/mcp` with the header `Authorization: Bearer <token>`. Use the same public host as `DATAHELM_ORIGIN`. Datahelm displays the secret once, and the admin can revoke it from MCP Access. Tokens default to 30 days. A token can exercise all MongoDB privileges granted to its bound user, including writes and destructive operations. Grant the MongoDB user only the permissions intended for its clients.
+
+The endpoint provides the [25 self-managed MongoDB database tools](https://github.com/mongodb-js/mongodb-mcp-server#mongodb-database-tools). The preconfigured connection is scoped to the token. After calling `disconnect`, call `connect` to resume database operations. Query responses and exports are bounded; `export` returns a token-scoped resource that expires after five minutes or at token expiry, whichever is sooner. Instance removal or retargeting and managed user deletion disable affected access. A password change outside Datahelm requires entering the current password in MCP Access once the saved credential stops working.
 
 ### Copy a MongoDB database
 
@@ -145,6 +153,8 @@ cargo test mongo_administration_end_to_end -- --ignored --nocapture
 ```
 
 These tests create uniquely named databases, users, and roles and remove them on successful completion. Never point them at production. Browser tests use `DATAHELM_E2E_URL` and `DATAHELM_E2E_PASSWORD_FILE`, with a locally configured test instance.
+
+To exercise all MCP tools and check permission isolation, set `DATAHELM_MCP_TEST_URIS` to two disposable authenticated MongoDB fixture URIs separated by a semicolon, then run `cargo test mcp_tools_and_permissions_end_to_end -- --ignored`.
 
 Container checks use the same Linux environment as deployment:
 

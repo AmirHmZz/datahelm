@@ -10,6 +10,7 @@ mod crypto;
 mod database_copy;
 #[cfg(test)]
 mod integration;
+mod mcp;
 mod model;
 mod provider;
 mod ssh;
@@ -75,6 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         origin,
     };
     provider::start_monitor(state.clone());
+    mcp::start_cleanup(state.clone());
     let address = std::env::var("DATAHELM_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let listener = tokio::net::TcpListener::bind(&address).await?;
     tracing::info!(%address, "DataHelm is ready");

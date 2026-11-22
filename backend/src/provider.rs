@@ -36,6 +36,7 @@ type Entries = HashMap<String, Arc<OnceCell<Arc<Entry>>>>;
 pub struct MongoProvider {
     clients: Mutex<Entries>,
     pub(crate) copy_gate: Mutex<()>,
+    pub(crate) mcp: crate::mcp::Runtime,
     runtime: String,
 }
 pub(crate) fn error(e: mongodb::error::Error) -> String {
@@ -122,6 +123,7 @@ impl MongoProvider {
         Self {
             clients: Mutex::new(HashMap::new()),
             copy_gate: Mutex::new(()),
+            mcp: Default::default(),
             runtime,
         }
     }
@@ -129,14 +131,25 @@ impl MongoProvider {
         self.clients.lock().await.remove(id);
     }
     async fn connect(&self, c: &ConnectionConfig) -> Result<Arc<Entry>, String> {
-        tokio::time::timeout(Duration::from_secs(30), self.connect_inner(c))
+        self.connect_as(c, None).await
+    }
+    pub(crate) async fn connect_as(
+        &self,
+        c: &ConnectionConfig,
+        principal: Option<(&str, &str, &str)>,
+    ) -> Result<Arc<Entry>, String> {
+        tokio::time::timeout(Duration::from_secs(30), self.connect_inner(c, principal))
             .await
             .map_err(|_| {
                 "Connection setup timed out: check DNS, SSH, TLS, and server availability"
                     .to_string()
             })?
     }
-    async fn connect_inner(&self, c: &ConnectionConfig) -> Result<Arc<Entry>, String> {
+    async fn connect_inner(
+        &self,
+        c: &ConnectionConfig,
+        principal: Option<(&str, &str, &str)>,
+    ) -> Result<Arc<Entry>, String> {
         c.validate()?;
         if c.engine != DatabaseEngine::Mongodb {
             return Err("This endpoint requires a MongoDB connection".into());
@@ -171,6 +184,15 @@ impl MongoProvider {
             o.direct_connection = Some(c.direct);
             o
         };
+        if let Some((username, auth_database, password)) = principal {
+            options.credential = Some(
+                Credential::builder()
+                    .username(username.to_owned())
+                    .source(auth_database.to_owned())
+                    .password(password.to_owned())
+                    .build(),
+            );
+        }
         // Derive X.509 authentication identity from the presented certificate.
         // Keep an explicitly requested identity for a post-authentication check.
         let x509_identity = options.credential.as_mut().and_then(|credential| {
@@ -264,7 +286,10 @@ impl MongoProvider {
             return Err("DataHelm requires MongoDB 8.0 or later".into());
         }
         run(&entry.client, "admin", doc! {"ping":1}).await?;
-        if let Some(expected) = x509_identity {
+        if let Some((expected, database)) = principal
+            .map(|(user, db, _)| (user, db))
+            .or_else(|| x509_identity.as_deref().map(|user| (user, "$external")))
+        {
             let status = run(&entry.client, "admin", doc! {"connectionStatus":1}).await?;
             let matching = status
                 .get_document("authInfo")
@@ -272,15 +297,16 @@ impl MongoProvider {
                 .and_then(|d| d.get_array("authenticatedUsers").ok())
                 .is_some_and(|users| {
                     users.iter().filter_map(Bson::as_document).any(|u| {
-                        u.get_str("user").ok() == Some(expected.as_str())
-                            && u.get_str("db").ok() == Some("$external")
+                        u.get_str("user").ok() == Some(expected)
+                            && u.get_str("db").ok() == Some(database)
                     })
                 });
             if !matching {
-                return Err(
-                    "Client certificate identity does not match the requested X.509 username"
-                        .into(),
-                );
+                return Err(if principal.is_some() {
+                    "MongoDB did not authenticate as the requested user".into()
+                } else {
+                    "Client certificate identity does not match the requested X.509 username".into()
+                });
             }
         }
         Ok(Arc::new(entry))

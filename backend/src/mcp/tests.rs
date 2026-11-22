@@ -1,0 +1,482 @@
+use super::*;
+use crate::{api, auth, crypto::Vault, model::PasswordChange, provider::MongoProvider};
+use axum::{body::Body, http::Request};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+async fn app() -> (AppState, Router, String, String) {
+    let store = Store::new(
+        "sqlite::memory:",
+        Vault::new(&STANDARD.encode([27; 32])).unwrap(),
+    )
+    .await
+    .unwrap();
+    auth::bootstrap(&store, "admin", || Ok("ephemeral-admin-pass".into()))
+        .await
+        .unwrap();
+    let state = AppState {
+        store,
+        provider: Arc::new(MongoProvider::new(
+            std::env::var("DATAHELM_RUNTIME_DIR").unwrap_or_else(|_| "/dev/shm/datahelm".into()),
+        )),
+        clickhouse: Default::default(),
+        login_attempts: Default::default(),
+        secure_cookie: false,
+        origin: "http://localhost:8080".into(),
+    };
+    let (session, cookie) = auth::change_password(
+        &state,
+        "admin",
+        PasswordChange {
+            current_password: "ephemeral-admin-pass".into(),
+            new_password: "ephemeral-replaced-admin-pass".into(),
+        },
+    )
+    .await
+    .unwrap();
+    (
+        state.clone(),
+        api::router(state),
+        cookie,
+        session.csrf_token,
+    )
+}
+
+async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or_else(|_| json!(String::from_utf8_lossy(&bytes)))
+    };
+    (status, value)
+}
+
+async fn rpc(app: &Router, token: &str, method: &str, params: Value) -> (StatusCode, Value) {
+    send(
+        app,
+        Request::post("/mcp")
+            .header("host", "localhost:8080")
+            .header("accept", "application/json, text/event-stream")
+            .header("content-type", "application/json")
+            .header("mcp-protocol-version", "2025-11-25")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(
+                json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await
+}
+
+async fn fake_token(store: &Store, expires: i64, revoked: Option<i64>) -> String {
+    let secret = format!("{TOKEN_PREFIX}{}", random_token());
+    sqlx::query(
+        "INSERT INTO mcp_tokens VALUES(?,?, 'test','instance','admin','database_user',?,?,?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(hash(&secret))
+    .bind(now())
+    .bind(expires)
+    .bind(revoked)
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    secret
+}
+
+#[tokio::test]
+async fn protocol_requires_active_token_and_scopes_connection_handles_and_exports() {
+    let (state, app, _, _) = app().await;
+    let future = now() + DAY;
+    let alice = fake_token(&state.store, future, None).await;
+    let bob = fake_token(&state.store, future, None).await;
+    let expired = fake_token(&state.store, now() - 1, None).await;
+    let revoked = fake_token(&state.store, future, Some(now())).await;
+    for token in ["invalid", &expired, &revoked] {
+        assert_eq!(rpc(&app, token, "tools/list", json!({})).await.0, 401);
+    }
+    let (status, init) = rpc(&app, &alice, "initialize", json!({
+        "protocolVersion":"2025-11-25", "capabilities":{}, "clientInfo":{"name":"datahelm-test","version":"1"}
+    })).await;
+    assert_eq!(status, 200, "{init}");
+    assert_eq!(init["result"]["serverInfo"]["name"], "datahelm-mongodb");
+    let (status, listed) = rpc(&app, &alice, "tools/list", json!({})).await;
+    assert_eq!(status, 200, "{listed}");
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 25);
+    let (status, _) = send(
+        &app,
+        Request::get("/api/v1/mcp/tokens")
+            .header("authorization", format!("Bearer {alice}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, 401);
+    let (status, _) = send(
+        &app,
+        Request::post("/mcp")
+            .header("host", "localhost")
+            .header("origin", "https://other.example")
+            .header("authorization", format!("Bearer {alice}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, 403);
+
+    let call = |token, tool, args| {
+        rpc(
+            &app,
+            token,
+            "tools/call",
+            json!({"name":tool,"arguments":args}),
+        )
+    };
+    let (_, disconnected) = call(
+        &alice,
+        "disconnect",
+        json!({"connectionId":"preconfigured"}),
+    )
+    .await;
+    assert_eq!(
+        disconnected["result"]["structuredContent"]["outcome"], "disconnected",
+        "{disconnected}"
+    );
+    let (_, connections) = call(&alice, "list-connections", json!({})).await;
+    assert_eq!(
+        connections["result"]["structuredContent"]["connections"],
+        json!([])
+    );
+    let (_, connections) = call(&bob, "list-connections", json!({})).await;
+    assert_eq!(
+        connections["result"]["structuredContent"]["connections"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let (_, blocked) = call(
+        &bob,
+        "connect",
+        json!({"connectionString":"mongodb://other-host"}),
+    )
+    .await;
+    assert_eq!(blocked["result"]["isError"], true);
+    let owner = authenticate(&state.store, &alice).await.unwrap().unwrap();
+    state.provider.mcp.exports.lock().await.insert(
+        "fixture-export".into(),
+        Export {
+            token_id: owner.id,
+            expires_at: future,
+            text: r#"[{"value":42}]"#.into(),
+        },
+    );
+    let resource = json!({"uri":"exported-data://fixture-export"});
+    let (_, own) = rpc(&app, &alice, "resources/read", resource.clone()).await;
+    assert_eq!(own["result"]["contents"][0]["text"], r#"[{"value":42}]"#);
+    let (_, foreign) = rpc(&app, &bob, "resources/read", resource).await;
+    assert!(foreign["error"].is_object(), "{foreign}");
+}
+
+#[tokio::test]
+#[ignore = "Requires DATAHELM_MCP_TEST_URIS with two disposable authenticated MongoDB fixture URIs"]
+async fn mcp_tools_and_permissions_end_to_end() {
+    let uris = std::env::var("DATAHELM_MCP_TEST_URIS").expect("Disposable MongoDB URIs required");
+    let (first, second) = uris.split_once(';').expect("Provide two fixture URIs");
+    let (state, app, cookie, csrf) = app().await;
+    let admin = |method: &'static str, path: String, body: Value| {
+        send(
+            &app,
+            Request::builder()
+                .method(method)
+                .uri(format!("/api/v1{path}"))
+                .header("cookie", &cookie)
+                .header("x-csrf-token", &csrf)
+                .header("origin", &state.origin)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+    let mut instances = Vec::new();
+    for (index, uri) in [first, second].into_iter().enumerate() {
+        let (status, value) = admin(
+            "POST",
+            "/connections".into(),
+            json!({
+                "name":format!("MCP test {index}"),"mode":"uri","uri":uri,"monitoring":false
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        instances.push(value["id"].as_str().unwrap().to_owned());
+    }
+    let suffix = Uuid::new_v4().simple().to_string();
+    let db = format!("mcp_test_{suffix}");
+    let reader = format!("reader_{suffix}");
+    let writer = format!("writer_{suffix}");
+    let password = "fixture-user-password";
+    let user_path = |index| format!("/connections/{}/users", instances[index]);
+    for (index, user, role) in [
+        (0, &reader, "read"),
+        (0, &writer, "dbOwner"),
+        (1, &writer, "dbOwner"),
+    ] {
+        let mut roles = vec![json!({"db":db,"role":role})];
+        if user == &writer {
+            roles.push(json!({"db":"admin","role":"clusterMonitor"}));
+        }
+        let (status, result) = admin(
+            "POST",
+            user_path(index),
+            json!({
+                "db":"admin","user":user,"password":password,"roles":roles
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "{result}");
+        let binding = Binding::new(&instances[index], "admin", user);
+        let sealed: Vec<u8> = sqlx::query_scalar(
+            "SELECT sealed FROM mcp_credentials WHERE instance_id=? AND username=?",
+        )
+        .bind(&instances[index])
+        .bind(user)
+        .fetch_one(&state.store.pool)
+        .await
+        .unwrap();
+        assert!(
+            !sealed
+                .windows(password.len())
+                .any(|bytes| bytes == password.as_bytes())
+        );
+        assert_eq!(
+            state
+                .store
+                .vault
+                .open(&binding.vault_key(), &sealed)
+                .unwrap(),
+            password.as_bytes()
+        );
+    }
+    let issue = |index: usize, user: &str| {
+        admin(
+            "POST",
+            "/mcp/tokens".into(),
+            json!({
+                "instance_id":instances[index],"username":user,"auth_database":"admin","recipient":format!("Test {user}")
+            }),
+        )
+    };
+    let (status, read_token) = issue(0, &reader).await;
+    assert_eq!(status, 201, "{read_token}");
+    let (status, write_token) = issue(0, &writer).await;
+    assert_eq!(status, 201, "{write_token}");
+    let (status, other_token) = issue(1, &writer).await;
+    assert_eq!(status, 201, "{other_token}");
+    let read = read_token["secret"].as_str().unwrap();
+    let write = write_token["secret"].as_str().unwrap();
+    let other = other_token["secret"].as_str().unwrap();
+    let call = |token, name, arguments| {
+        rpc(
+            &app,
+            token,
+            "tools/call",
+            json!({"name":name,"arguments":arguments}),
+        )
+    };
+    let ok = |token, name, arguments| {
+        let call = call(token, name, arguments);
+        async move {
+            let (status, response) = call.await;
+            assert_eq!(status, 200, "{response}");
+            assert_ne!(response["result"]["isError"], true, "{name}: {response}");
+            assert!(
+                response["result"]["structuredContent"].is_object(),
+                "{name}: {response}"
+            );
+            response["result"]["structuredContent"].clone()
+        }
+    };
+    for token in [write, other] {
+        assert_eq!(
+            ok(token, "connect", json!({})).await["connectionId"],
+            "preconfigured"
+        );
+        ok(
+            token,
+            "create-collection",
+            json!({"database":db,"collection":"events"}),
+        )
+        .await;
+    }
+    ok(
+        write,
+        "insert-many",
+        json!({"database":db,"collection":"events","documents":[{"x":1},{"x":2}]}),
+    )
+    .await;
+    let (_, denied) = call(
+        read,
+        "insert-many",
+        json!({"database":db,"collection":"events","documents":[{"x":42}]}),
+    )
+    .await;
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+    let (_, denied) = call(
+        read,
+        "find",
+        json!({"database":"admin","collection":"system.users"}),
+    )
+    .await;
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+    assert_eq!(
+        ok(other, "count", json!({"database":db,"collection":"events"})).await["count"],
+        0
+    );
+    for (tool, args) in [
+        ("list-databases", json!({})),
+        ("list-collections", json!({"database":db})),
+        ("db-stats", json!({"database":db})),
+        (
+            "collection-storage-size",
+            json!({"database":db,"collection":"events"}),
+        ),
+        (
+            "collection-schema",
+            json!({"database":db,"collection":"events"}),
+        ),
+        (
+            "create-index",
+            json!({"database":db,"collection":"events","name":"x_index","definition":[{"type":"classic","keys":{"x":1}}]}),
+        ),
+        (
+            "collection-indexes",
+            json!({"database":db,"collection":"events"}),
+        ),
+        (
+            "drop-index",
+            json!({"database":db,"collection":"events","indexName":"x_index","type":"classic"}),
+        ),
+        (
+            "aggregate",
+            json!({"database":db,"collection":"events","pipeline":[{"$match":{"x":1}}]}),
+        ),
+        (
+            "aggregate-db",
+            json!({"database":db,"pipeline":[{"$documents":[{"x":1}]}]}),
+        ),
+        (
+            "explain",
+            json!({"database":db,"collection":"events","method":[{"name":"find","arguments":{"filter":{"x":1}}}]}),
+        ),
+        (
+            "update-many",
+            json!({"database":db,"collection":"events","filter":{"x":1},"update":{"$set":{"x":3}}}),
+        ),
+        ("mongodb-logs", json!({"limit":1})),
+        ("list-connections", json!({})),
+    ] {
+        ok(write, tool, args).await;
+    }
+    let found = ok(
+        read,
+        "find",
+        json!({"database":db,"collection":"events","filter":{"x":{"$numberInt":"3"}}}),
+    )
+    .await;
+    assert_eq!(found["documents"].as_array().unwrap().len(), 1);
+    let exported = ok(read, "export", json!({"database":db,"collection":"events","exportTitle":"test","exportTarget":[{"name":"find","arguments":{}}]})).await;
+    let (_, resource) = rpc(&app, read, "resources/read", json!({"uri":exported["uri"]})).await;
+    assert!(
+        resource["result"]["contents"][0]["text"].is_string(),
+        "{resource}"
+    );
+    let (status, changed) = admin("PATCH", user_path(0), json!({
+        "db":"admin","user":reader,"password":"fixture-user-rotated","roles":[{"db":db,"role":"read"}]
+    })).await;
+    assert_eq!(status, 200, "{changed}");
+    assert_eq!(
+        ok(read, "count", json!({"database":db,"collection":"events"})).await["count"],
+        2
+    );
+    sqlx::query("CREATE TRIGGER test_vault_failure BEFORE INSERT ON mcp_credentials BEGIN SELECT RAISE(FAIL, 'test vault failure'); END")
+        .execute(&state.store.pool).await.unwrap();
+    let (status, partial) = admin("PATCH", user_path(0), json!({
+        "db":"admin","user":reader,"password":"fixture-user-final","roles":[{"db":db,"role":"read"}]
+    })).await;
+    assert!(!status.is_success());
+    assert!(
+        partial["message"]
+            .as_str()
+            .unwrap()
+            .contains("encrypted password")
+    );
+    let (_, unavailable) = call(read, "count", json!({"database":db,"collection":"events"})).await;
+    assert_eq!(unavailable["result"]["isError"], true);
+    sqlx::query("DROP TRIGGER test_vault_failure")
+        .execute(&state.store.pool)
+        .await
+        .unwrap();
+    let (status, enrolled) = admin(
+        "POST",
+        "/mcp/tokens".into(),
+        json!({
+            "instance_id":instances[0],"username":reader,"auth_database":"admin",
+            "recipient":"Re-enrollment test","password":"fixture-user-final"
+        }),
+    )
+    .await;
+    assert_eq!(status, 201, "{enrolled}");
+    assert_eq!(
+        ok(read, "count", json!({"database":db,"collection":"events"})).await["count"],
+        2
+    );
+    ok(
+        write,
+        "delete-many",
+        json!({"database":db,"collection":"events","filter":{"x":2}}),
+    )
+    .await;
+    ok(
+        write,
+        "rename-collection",
+        json!({"database":db,"collection":"events","newName":"renamed"}),
+    )
+    .await;
+    ok(
+        write,
+        "drop-collection",
+        json!({"database":db,"collection":"renamed"}),
+    )
+    .await;
+    ok(write, "drop-database", json!({"database":db})).await;
+    ok(other, "drop-database", json!({"database":db})).await;
+    ok(other, "disconnect", json!({"connectionId":"preconfigured"})).await;
+    let (status, _) = admin(
+        "POST",
+        format!(
+            "/mcp/tokens/{}/revoke",
+            write_token["token"]["id"].as_str().unwrap()
+        ),
+        json!(null),
+    )
+    .await;
+    assert_eq!(status, 204);
+    assert_eq!(rpc(&app, write, "tools/list", json!({})).await.0, 401);
+    for (index, user) in [(0, &reader), (0, &writer), (1, &writer)] {
+        let (status, value) = admin(
+            "DELETE",
+            user_path(index),
+            json!({"db":"admin","name":user}),
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+    }
+    assert_eq!(rpc(&app, read, "tools/list", json!({})).await.0, 401);
+    assert_eq!(rpc(&app, other, "tools/list", json!({})).await.0, 401);
+}

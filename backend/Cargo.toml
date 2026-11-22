@@ -10,9 +10,9 @@ axum = { version = "0.8", features = ["macros"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 tower-http = { version = "0.6", features = ["fs", "trace", "limit"] }
 mongodb = { version = "3.9.1", features = ["socks5-proxy", "cert-key-password"] }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "derive"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 chacha20poly1305 = "0.10"
 argon2 = "0.5"
 rand = "0.8"
@@ -27,6 +27,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zeroize = { version = "1", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "socks", "json", "stream"] }
+rmcp = { version = "3.9.0", features = ["transport-streamable-http-server"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

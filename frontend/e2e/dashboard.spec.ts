@@ -163,6 +163,9 @@ test("sign in, save a connection, inspect all pages, preserve secrets, and confi
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "Toggle navigation" }).click();
   await expect(page.locator("aside")).toHaveClass(/open/);
+  await page
+    .getByRole("button", { name: "Close navigation", exact: true })
+    .click();
   await select(page, "Theme", "Light");
   await page.screenshot({ path: "test-results/mobile.png", fullPage: true });
   expect(errors).toEqual([]);
@@ -180,6 +183,9 @@ test("manage users and custom privileges, and toggle node profiling", async ({
   await page.getByLabel("Username").fill("admin");
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Sign in", exact: false }).click();
+  await page
+    .getByRole("button", { name: "Open Browser validation", exact: true })
+    .click();
   await expect(
     page.getByRole("heading", { name: "Browser validation", exact: true }),
   ).toBeVisible();

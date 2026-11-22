@@ -84,12 +84,14 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     let mut api = ApiDoc::openapi();
     api.merge(crate::clickhouse_api::openapi());
     api.merge(crate::database_copy::CopyApi::openapi());
+    api.merge(crate::mcp::McpApi::openapi());
     api
 }
 pub fn router(state: AppState) -> Router {
     let protected = Router::new()
         .merge(crate::database_copy::router())
         .merge(crate::clickhouse_api::router())
+        .merge(crate::mcp::admin_router())
         .route("/auth/session", get(session))
         .route("/auth/logout", post(logout))
         .route("/auth/password", post(change_password))
@@ -143,7 +145,13 @@ pub fn router(state: AppState) -> Router {
     let dist = std::env::var("DATAHELM_FRONTEND_DIR").unwrap_or_else(|_| "frontend/dist".into());
     Router::new()
         .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
+        .merge(crate::mcp::router(state.clone()))
         .nest("/api/v1", protected.route("/auth/login", post(login)))
+        .route_service("/mcp-access", ServeFile::new(format!("{dist}/index.html")))
+        .route_service(
+            "/instances/{id}/{view}",
+            ServeFile::new(format!("{dist}/index.html")),
+        )
         .fallback_service(
             ServeDir::new(&dist).not_found_service(ServeFile::new(format!("{dist}/index.html"))),
         )
@@ -257,6 +265,7 @@ async fn update_connection(
     crate::database_copy::ensure_connection_idle(&s.store, &id).await?;
     let lock = s.clickhouse.mutation_lock(&id).await;
     let _guard = lock.lock().await;
+    let _mcp_guard = s.provider.mcp.changes.write().await;
     let old = s.store.config(&id).await?;
     if old.engine != c.engine {
         return Err(
@@ -267,7 +276,22 @@ async fn update_connection(
     }
     c.preserve(&old);
     c.validate()?;
-    s.store.save(&id, &c).await?;
+    if old.engine == DatabaseEngine::Mongodb && crate::mcp::target_changed(&old, &c) {
+        let mut tx = s
+            .store
+            .pool
+            .begin()
+            .await
+            .map_err(|_| "Storage unavailable".to_string())?;
+        crate::mcp::revoke_instance(&mut tx, &id).await?;
+        s.store.save_on(&mut tx, &id, &c).await?;
+        tx.commit()
+            .await
+            .map_err(|_| "Cannot update connection".to_string())?;
+    } else {
+        s.store.save(&id, &c).await?;
+    }
+    crate::mcp::invalidate_instance(&s, &id).await;
     s.provider.invalidate(&id).await;
     s.clickhouse.invalidate(&id).await;
     s.store.audit("connection.update", &id, "ok").await;
@@ -282,6 +306,7 @@ async fn delete_connection(
     crate::database_copy::ensure_connection_idle(&s.store, &id).await?;
     let lock = s.clickhouse.mutation_lock(&id).await;
     let _guard = lock.lock().await;
+    let _mcp_guard = s.provider.mcp.changes.write().await;
     s.store.config(&id).await?;
     let mut tx = s
         .store
@@ -289,6 +314,7 @@ async fn delete_connection(
         .begin()
         .await
         .map_err(|_| "Storage unavailable".to_string())?;
+    crate::mcp::revoke_instance(&mut tx, &id).await?;
     sqlx::query("DELETE FROM metrics WHERE connection_id=?")
         .bind(&id)
         .execute(&mut *tx)
@@ -303,6 +329,7 @@ async fn delete_connection(
         .await
         .map_err(|_| "Cannot delete connection".to_string())?;
     s.provider.invalidate(&id).await;
+    crate::mcp::invalidate_instance(&s, &id).await;
     s.clickhouse.invalidate(&id).await;
     s.store.audit("connection.delete", &id, "ok").await;
     Ok(Json(json!({"ok":true})))
@@ -564,8 +591,7 @@ async fn create_user(
     Path(id): Path<String>,
     Json(input): Json<UserMutation>,
 ) -> ApiResult<Json<Value>> {
-    let (db, cmd) = user_command(input, true)?;
-    let result = s.provider.command(&s.store, &id, &db, cmd).await;
+    let result = mutate_mongo_user(&s, &id, input, true).await;
     finish(&s, "user.create", &id, result).await
 }
 #[utoipa::path(patch,path="/api/v1/connections/{id}/users",request_body=UserMutation,responses((status=200,body=Value)))]
@@ -574,9 +600,41 @@ async fn update_user(
     Path(id): Path<String>,
     Json(input): Json<UserMutation>,
 ) -> ApiResult<Json<Value>> {
-    let (db, cmd) = user_command(input, false)?;
-    let result = s.provider.command(&s.store, &id, &db, cmd).await;
+    let result = mutate_mongo_user(&s, &id, input, false).await;
     finish(&s, "user.update", &id, result).await
+}
+async fn mutate_mongo_user(
+    s: &AppState,
+    id: &str,
+    input: UserMutation,
+    create: bool,
+) -> Result<Value, String> {
+    let binding = crate::mcp::Binding::new(id, &input.db, &input.user);
+    let password = if input.db == "$external" {
+        None
+    } else {
+        input.password.clone().map(zeroize::Zeroizing::new)
+    };
+    let (db, cmd) = user_command(input, create)?;
+    let _guard = s.provider.mcp.changes.write().await;
+    if password.is_some() && !create {
+        binding.forget(s).await?;
+    }
+    let result = s.provider.command(&s.store, id, &db, cmd).await?;
+    if let Some(password) = password {
+        let saved = async {
+            if create {
+                // A recreated username represents a different MongoDB account.
+                binding.revoke(s).await?;
+            }
+            binding.save(&s.store, &password).await
+        }
+        .await;
+        saved.map_err(|_| {
+            "MongoDB updated the user, but Datahelm could not save the encrypted password. Enter the current password in MCP Access.".to_owned()
+        })?;
+    }
+    Ok(result)
 }
 #[utoipa::path(delete,path="/api/v1/connections/{id}/users",request_body=Identity,responses((status=200,body=Value)))]
 async fn delete_user(
@@ -584,10 +642,21 @@ async fn delete_user(
     Path(id): Path<String>,
     Json(input): Json<Identity>,
 ) -> ApiResult<Json<Value>> {
-    let result = s
-        .provider
-        .command(&s.store, &id, &input.db, doc! {"dropUser":input.name})
-        .await;
+    let _guard = s.provider.mcp.changes.write().await;
+    let binding = crate::mcp::Binding::new(&id, &input.db, &input.name);
+    // Disable use of the credential while the operation's outcome might be ambiguous.
+    binding.forget(&s).await?;
+    let result = async {
+        let response = s
+            .provider
+            .command(&s.store, &id, &input.db, doc! {"dropUser":input.name})
+            .await?;
+        binding.revoke(&s).await.map_err(|_| {
+            "MongoDB removed the user and MCP credentials were cleared, but Datahelm could not revoke the token records.".to_owned()
+        })?;
+        Ok(response)
+    }
+    .await;
     finish(&s, "user.delete", &id, result).await
 }
 #[utoipa::path(get,path="/api/v1/connections/{id}/roles",params(("db"=Option<String>,Query),("name"=Option<String>,Query)),responses((status=200,body=Value)))]

@@ -70,11 +70,24 @@ impl Store {
             .map_err(|_| "Invalid connection record".into())
     }
     pub async fn save(&self, id: &str, config: &ConnectionConfig) -> Result<(), String> {
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|_| "Cannot save connection")?;
+        self.save_on(&mut conn, id, config).await
+    }
+    pub(crate) async fn save_on(
+        &self,
+        conn: &mut sqlx::SqliteConnection,
+        id: &str,
+        config: &ConnectionConfig,
+    ) -> Result<(), String> {
         let sealed = self.vault.seal(
             id,
             &serde_json::to_vec(config).map_err(|_| "Invalid connection")?,
         )?;
-        sqlx::query("INSERT INTO connections(id,sealed) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET sealed=excluded.sealed,status='unknown',error=NULL").bind(id).bind(sealed).execute(&self.pool).await.map_err(|_| "Cannot save connection")?;
+        sqlx::query("INSERT INTO connections(id,sealed) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET sealed=excluded.sealed,status='unknown',error=NULL").bind(id).bind(sealed).execute(conn).await.map_err(|_| "Cannot save connection")?;
         Ok(())
     }
     pub async fn list(&self) -> Result<Vec<ConnectionView>, String> {

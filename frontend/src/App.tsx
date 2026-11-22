@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -14,11 +14,11 @@ import {
   Menu,
   RefreshCw,
   Trash2,
-  ShieldCheck,
   Server,
-  ArrowUpRight,
   Loader2,
   KeyRound,
+  Plug,
+  ArrowUpRight,
 } from "lucide-react";
 import {
   api,
@@ -41,6 +41,8 @@ import { SelectControl } from "./components/ui/select";
 import { version } from "../package.json";
 import ConnectionEditor from "./ConnectionEditor";
 import PasswordForm from "./PasswordForm";
+import { Fleet, InstanceStatus, endpointLabel, engineLabel } from "./Fleet";
+import McpAccess, { type TokenBinding } from "./McpAccess";
 import {
   Overview,
   Catalog,
@@ -51,15 +53,6 @@ import {
 } from "./Views";
 
 const ClickHouseViews = lazy(() => import("./ClickHouseViews"));
-
-const engineLabel = (c?: Connection) =>
-  c?.config.engine === "clickhouse" ? "ClickHouse" : "MongoDB";
-const endpointLabel = (c: Connection) =>
-  c.config.engine === "clickhouse"
-    ? c.config.clickhouse?.endpoint
-    : c.config.mode === "uri"
-      ? "MongoDB URI"
-      : c.config.hosts;
 
 const pages = [
   ["overview", "Overview", Gauge],
@@ -74,6 +67,18 @@ const themeOptions = [
   { value: "light", label: "Light" },
   { value: "system", label: "System" },
 ];
+const fleetRoute = { page: "instances", selected: "" };
+function currentRoute() {
+  const [, section, instance, tab] = window.location.pathname.split("/");
+  if (section === "mcp-access") return { page: "mcp-access", selected: "" };
+  if (section === "instances" && instance) {
+    return {
+      selected: instance,
+      page: pages.some(([key]) => key === tab) ? tab : "overview",
+    };
+  }
+  return fleetRoute;
+}
 export function Brand() {
   return (
     <div className="brand">
@@ -135,14 +140,16 @@ export default function App() {
     queryFn: () => api<Session>("/auth/session"),
     staleTime: Infinity,
   });
-  const [selected, setSelected] = useState("");
-  const [page, setPage] = useState("overview");
+  const [{ page, selected }, setRoute] = useState(currentRoute);
+  const [tokenDraft, setTokenDraft] = useState<TokenBinding>();
   const [editor, setEditor] = useState<Connection | null | undefined>();
   const [deleteTarget, setDeleteTarget] = useState<Connection>();
   const [passwordEditor, setPasswordEditor] = useState(false);
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
   const [mobile, setMobile] = useState(false);
+  const mobileToggle = useRef<HTMLButtonElement>(null);
+  const mobileClose = useRef<HTMLButtonElement>(null);
   const [theme, setTheme] = useState(
     () => localStorage.getItem("datahelm-theme") || "dark",
   );
@@ -152,10 +159,7 @@ export default function App() {
     enabled: !!session.data && !session.data.must_change_password,
     refetchInterval: 5000,
   });
-  const current =
-    page === "instances"
-      ? undefined
-      : connections.data?.find((c) => c.id === selected);
+  const current = connections.data?.find((c) => c.id === selected);
   const capabilities = useQuery({
     queryKey: ["capabilities", selected],
     queryFn: () => api(connectionPath(selected, "capabilities")),
@@ -176,12 +180,14 @@ export default function App() {
     return () => window.removeEventListener("session-expired", expired);
   }, [query]);
   useEffect(() => {
-    if (
-      connections.data?.length &&
-      !connections.data.some((c) => c.id === selected)
-    )
-      setSelected(connections.data[0].id);
-  }, [connections.data, selected]);
+    const back = () => {
+      setRoute(currentRoute());
+      setTokenDraft(undefined);
+      setMobile(false);
+    };
+    window.addEventListener("popstate", back);
+    return () => window.removeEventListener("popstate", back);
+  }, []);
   useEffect(() => {
     const media = matchMedia("(prefers-color-scheme: dark)");
     const apply = () =>
@@ -203,22 +209,44 @@ export default function App() {
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape") setMobile(false);
     };
+    const compact = matchMedia("(max-width: 800px)");
+    const onResize = (event: MediaQueryListEvent) => {
+      if (!event.matches) setMobile(false);
+    };
     window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
+    compact.addEventListener("change", onResize);
+    return () => {
+      window.removeEventListener("keydown", escape);
+      compact.removeEventListener("change", onResize);
+    };
   }, []);
+  useEffect(() => {
+    if (!mobile) return;
+    mobileClose.current?.focus();
+    return () => mobileToggle.current?.focus();
+  }, [mobile]);
+  function navigate(page: string, selected = "") {
+    const path = selected
+      ? `/instances/${encodeURIComponent(selected)}/${page}`
+      : page === "mcp-access"
+        ? "/mcp-access"
+        : "/";
+    if (window.location.pathname !== path)
+      window.history.pushState(null, "", path);
+    setRoute({ page, selected });
+    setTokenDraft(undefined);
+    setMobile(false);
+  }
   async function connectionSaved(id: string) {
     setEditor(undefined);
     try {
-      // Fetch the post-save list before selecting: the fallback effect otherwise
-      // sees an unknown new ID in the old cache and selects the first instance.
       await query.cancelQueries({ queryKey: ["connections"] });
       await query.fetchQuery({
         queryKey: ["connections"],
         queryFn: () => api<Connection[]>("/connections"),
         staleTime: 0,
       });
-      setSelected(id);
-      setPage("overview");
+      navigate("overview", id);
       void query.invalidateQueries({ queryKey: ["capabilities", id] });
       setToast("Connection saved");
     } catch (e) {
@@ -231,6 +259,7 @@ export default function App() {
     if (!deleteTarget) return;
     try {
       await api(`/connections/${deleteTarget.id}`, "DELETE");
+      if (selected === deleteTarget.id) navigate("instances");
       setDeleteTarget(undefined);
       await query.invalidateQueries({ queryKey: ["connections"] });
       setToast("Connection removed");
@@ -244,7 +273,7 @@ export default function App() {
       setCsrf("");
       query.setQueryData(["session"], null);
       query.removeQueries({ predicate: (q) => q.queryKey[0] !== "session" });
-      setSelected("");
+      navigate("instances");
     } catch (e) {
       setError((e as Error).message);
     }
@@ -313,6 +342,7 @@ export default function App() {
       >
         <Brand />
         <Button
+          ref={mobileClose}
           className="mobile-toggle absolute right-3 top-5"
           size="icon"
           variant="ghost"
@@ -323,10 +353,9 @@ export default function App() {
         </Button>
         <div className="sidebar-section">WORKSPACE</div>
         <button
-          className="connection-item"
-          onClick={() => {
-            setPage("instances");
-          }}
+          className={`connection-item ${page === "instances" ? "active" : ""}`}
+          aria-current={page === "instances" ? "page" : undefined}
+          onClick={() => navigate("instances")}
         >
           <Gauge size={16} />
           <span>Database instances</span>
@@ -334,43 +363,43 @@ export default function App() {
             {connections.data?.length || 0}
           </span>
         </button>
-        <div className="sidebar-section flex justify-between items-center">
-          SAVED CONNECTIONS
-          <button
-            onClick={() => setEditor(null)}
-            aria-label="Add connection"
-            className="text-primary"
-          >
-            <Plus size={15} />
-          </button>
+        <button
+          className={`connection-item ${page === "mcp-access" ? "active" : ""}`}
+          aria-current={page === "mcp-access" ? "page" : undefined}
+          onClick={() => navigate("mcp-access")}
+        >
+          <Plug size={16} />
+          <span>MCP Access</span>
+        </button>
+        <div className="sidebar-section">SAVED CONNECTIONS</div>
+        <div className="saved-connections">
+          {connections.data?.map((c) => (
+            <button
+              className={`connection-item ${selected === c.id ? "active" : ""}`}
+              key={c.id}
+              onClick={() => navigate("overview", c.id)}
+            >
+              <Server size={15} />
+              <span className="min-w-0 flex-1">
+                <span className="block text-xs font-medium truncate">
+                  {c.config.name}
+                </span>
+                <span className="block text-[10px] mt-1 text-muted-foreground">
+                  {engineLabel(c)} · {endpointLabel(c)}
+                </span>
+              </span>
+              <span
+                className={`status-dot ${c.status}`}
+                aria-label={c.status}
+              />
+            </button>
+          ))}
+          {!connections.data?.length && (
+            <p className="text-xs text-muted-foreground px-3 leading-6">
+              Your saved instances will appear here.
+            </p>
+          )}
         </div>
-        {connections.data?.map((c) => (
-          <button
-            className={`connection-item ${selected === c.id ? "active" : ""}`}
-            key={c.id}
-            onClick={() => {
-              setSelected(c.id);
-              setPage("overview");
-              setMobile(false);
-            }}
-          >
-            <Server size={15} />
-            <span className="min-w-0 flex-1">
-              <span className="block text-xs font-medium truncate">
-                {c.config.name}
-              </span>
-              <span className="block text-[10px] mt-1 text-muted-foreground">
-                {engineLabel(c)} · {endpointLabel(c)}
-              </span>
-            </span>
-            <span className={`status-dot ${c.status}`} aria-label={c.status} />
-          </button>
-        ))}
-        {!connections.data?.length && (
-          <p className="text-xs text-muted-foreground px-3 leading-6">
-            Your saved instances will appear here.
-          </p>
-        )}
         <Button
           variant="outline"
           className="mt-4 w-full text-xs"
@@ -379,13 +408,6 @@ export default function App() {
           <Plus size={14} />
           Add connection
         </Button>
-        <div className="notice mt-7 text-[11px]">
-          <div className="flex gap-2 text-foreground items-center">
-            <ShieldCheck size={14} className="text-primary" />
-            Encrypted credential vault
-          </div>
-          <p className="mt-2">Your connection secrets stay on your server.</p>
-        </div>
         <div className="sidebar-footer">
           <div className="flex justify-between items-center">
             <div>
@@ -416,10 +438,19 @@ export default function App() {
           </div>
         </div>
       </aside>
-      <main className="dashboard-main">
+      {mobile && (
+        <button
+          className="navigation-scrim mobile-toggle"
+          tabIndex={-1}
+          aria-label="Close navigation overlay"
+          onClick={() => setMobile(false)}
+        />
+      )}
+      <main className="dashboard-main" inert={mobile}>
         <header className="topbar">
           <div className="topbar-leading">
             <Button
+              ref={mobileToggle}
               size="icon"
               variant="ghost"
               className="mobile-toggle"
@@ -434,8 +465,8 @@ export default function App() {
               <BreadcrumbList>
                 <BreadcrumbItem>
                   <BreadcrumbLink asChild>
-                    <button type="button" onClick={() => setPage("instances")}>
-                      Workspace
+                    <button type="button" onClick={() => navigate("instances")}>
+                      Fleet
                     </button>
                   </BreadcrumbLink>
                 </BreadcrumbItem>
@@ -445,13 +476,17 @@ export default function App() {
                     <BreadcrumbLink asChild>
                       <button
                         type="button"
-                        onClick={() => setPage("instances")}
+                        onClick={() => navigate("instances")}
                       >
                         {engineLabel(current)}
                       </button>
                     </BreadcrumbLink>
                   ) : (
-                    <BreadcrumbPage>Databases</BreadcrumbPage>
+                    <BreadcrumbPage>
+                      {page === "mcp-access"
+                        ? "MCP Access"
+                        : "Database instances"}
+                    </BreadcrumbPage>
                   )}
                 </BreadcrumbItem>
                 {current && (
@@ -480,21 +515,14 @@ export default function App() {
           <ErrorBox error={error || connections.error} />
           {current ? (
             <>
-              <div className="page-heading">
+              <div className="page-heading instance-heading">
                 <div>
-                  <div className="eyebrow">
-                    {engineLabel(current)} control center
+                  <div className="instance-engine">
+                    <Server size={14} /> {engineLabel(current)}
                   </div>
                   <h1>{current.config.name}</h1>
                   <p className="flex items-center gap-2">
-                    <span className={`status-dot ${current.status}`} />
-                    {current.status === "connected"
-                      ? "Connected"
-                      : current.status === "offline"
-                        ? "Connection unavailable"
-                        : current.status === "degraded"
-                          ? "Limited monitoring access"
-                          : "Awaiting first check"}
+                    <InstanceStatus connection={current} />
                     <span className="text-border">/</span>
                     <span className="mono text-[11px]">
                       {endpointLabel(current)}
@@ -502,6 +530,17 @@ export default function App() {
                   </p>
                 </div>
                 <div className="toolbar">
+                  <div className="instance-switcher">
+                    <SelectControl
+                      label="Switch instance"
+                      value={current.id}
+                      onValueChange={(id) => navigate("overview", id)}
+                      options={(connections.data ?? []).map((connection) => ({
+                        value: connection.id,
+                        label: connection.config.name,
+                      }))}
+                    />
+                  </div>
                   <Button variant="outline" size="sm" onClick={refresh}>
                     <RefreshCw size={13} />
                     Refresh
@@ -528,7 +567,7 @@ export default function App() {
                 {pages.map(([key, label, Icon]) => (
                   <button
                     key={key}
-                    onClick={() => setPage(key)}
+                    onClick={() => navigate(key, current.id)}
                     className={`tab ${page === key ? "active" : ""}`}
                     aria-current={page === key ? "page" : undefined}
                   >
@@ -560,7 +599,18 @@ export default function App() {
                     )}{" "}
                     {page === "databases" && <Catalog id={current.id} />}{" "}
                     {page === "access" && (
-                      <Access id={current.id} notify={setToast} />
+                      <Access
+                        id={current.id}
+                        notify={setToast}
+                        onIssueToken={(user, database) => {
+                          navigate("mcp-access");
+                          setTokenDraft({
+                            instance_id: current.id,
+                            username: user,
+                            auth_database: database,
+                          });
+                        }}
+                      />
                     )}{" "}
                     {page === "operations" && (
                       <Operations id={current.id} notify={setToast} />
@@ -588,83 +638,26 @@ export default function App() {
                 </span>
               </footer>
             </>
+          ) : page === "mcp-access" ? (
+            <McpAccess
+              connections={connections.data ?? []}
+              draft={tokenDraft}
+              onCloseDraft={() => setTokenDraft(undefined)}
+            />
           ) : (
-            <div className="pt-12">
-              <div className="eyebrow">Your infrastructure, in focus</div>
-              <h1 className="text-4xl font-semibold tracking-tight">
-                A clear view of your data.
-              </h1>
-              <p className="text-muted-foreground mt-4 leading-7 max-w-xl">
-                Connect your MongoDB and ClickHouse instances, follow their
-                health, and manage access from one secure workspace.
-              </p>
-              <Button className="mt-7" onClick={() => setEditor(null)}>
-                <Plus size={15} />
-                {connections.data?.length
-                  ? "Add another instance"
-                  : "Connect your first instance"}
-                <ArrowUpRight size={15} />
-              </Button>
-              <div className="grid md:grid-cols-3 gap-5 mt-12">
-                {[
-                  [
-                    Activity,
-                    "Know what’s happening",
-                    "Live connections, operation rates, and seven days of server history.",
-                  ],
-                  [
-                    ShieldCheck,
-                    "Keep access under control",
-                    "Manage database users, custom roles, and their effective privileges.",
-                  ],
-                  [
-                    Network,
-                    "See the whole picture",
-                    "Explore replica-set members, routers, and shard topology.",
-                  ],
-                ].map(([Icon, title, text]) => {
-                  const I = Icon as typeof Activity;
-                  return (
-                    <div className="card p-6" key={title as string}>
-                      <I size={20} className="text-primary mb-6" />
-                      <h2 className="text-sm font-medium">{title as string}</h2>
-                      <p className="text-xs text-muted-foreground mt-3 leading-6">
-                        {text as string}
-                      </p>
-                    </div>
-                  );
-                })}
-              </div>
-              {connections.data?.length ? (
-                <div className="grid md:grid-cols-2 gap-4 mt-8">
-                  {connections.data.map((c) => (
-                    <button
-                      key={c.id}
-                      className="card p-6 text-left hover:border-primary"
-                      onClick={() => {
-                        setSelected(c.id);
-                        setPage("overview");
-                      }}
-                    >
-                      <div className="flex justify-between items-center">
-                        <h2 className="font-medium">{c.config.name}</h2>
-                        <span className={`status-dot ${c.status}`} />
-                      </div>
-                      <p className="text-xs text-muted-foreground mt-4">
-                        {c.status} · {engineLabel(c)} · {endpointLabel(c)}
-                      </p>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <div className="card mt-8">
-                  <Empty
-                    title="No connections yet"
-                    description="Start with a connection URI or a host and authentication form. Add TLS certificates or an SSH tunnel when your deployment requires them."
-                  />
-                </div>
+            <>
+              {selected && !connections.isPending && !connections.error && (
+                <p className="error" role="status">
+                  This instance is no longer available.
+                </p>
               )}
-            </div>
+              <Fleet
+                connections={connections.data ?? []}
+                pending={connections.isPending}
+                onAdd={() => setEditor(null)}
+                onOpen={(id) => navigate("overview", id)}
+              />
+            </>
           )}
         </div>
         <footer className="app-footer" aria-label="Application version">
@@ -695,7 +688,7 @@ export default function App() {
         open={!!deleteTarget}
         onOpenChange={(open) => !open && setDeleteTarget(undefined)}
         title="Remove saved connection?"
-        description={`This removes ${deleteTarget?.config.name} and its metrics history from DataHelm. The database server is unaffected.`}
+        description={`This removes ${deleteTarget?.config.name} and its metrics history from DataHelm and revokes any MCP tokens issued for the instance.`}
       >
         <div className="form-footer">
           <Button variant="outline" onClick={() => setDeleteTarget(undefined)}>
