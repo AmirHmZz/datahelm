@@ -106,16 +106,23 @@ test("ClickHouse connection, catalog, access actions, and engine switching", asy
     .getByRole("button", { name: "Save connection", exact: true })
     .click();
   await expect(
-    page.getByText("MongoDB control center", { exact: true }),
+    page.getByRole("heading", { name: "Browser MongoDB offline", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Operation throughput", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Slow queries", exact: true }),
   ).toBeVisible();
   await page
-    .getByRole("button", { name: /Browser ClickHouse.*ClickHouse ·/ })
+    .getByRole("complementary")
+    .getByRole("button", { name: /^Browser ClickHouse\b/ })
     .click();
   await expect(
-    page.getByText("ClickHouse control center", { exact: true }),
+    page.getByRole("heading", { name: "Browser ClickHouse", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Server history", exact: true }),
   ).toBeVisible();
   expect(errors).toEqual([]);
 });

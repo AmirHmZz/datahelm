@@ -20,15 +20,7 @@ import {
   Play,
   Square,
 } from "lucide-react";
-import {
-  AreaChart,
-  Area,
-  CartesianGrid,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-} from "recharts";
+import { Chart } from "./components/Telemetry";
 import { api, connectionPath, type Connection, type Metric } from "./api";
 import { Button } from "./components/ui/button";
 import { Dialog } from "./components/ui/dialog";
@@ -111,10 +103,6 @@ export function Overview({
   const stale = latest && Date.now() - latest.timestamp > 30000;
   const charts = data.map((m) => ({
     ...m,
-    time: new Date(m.timestamp).toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    }),
     memory_mb: m.memory_bytes == null ? null : m.memory_bytes / 1048576,
   }));
   return (
@@ -334,78 +322,6 @@ export function Overview({
     </>
   );
 }
-function Chart({
-  data,
-  field,
-  color = "var(--primary)",
-}: {
-  data: any[];
-  field: string;
-  color?: string;
-}) {
-  return (
-    <div className="chart">
-      <ResponsiveContainer width="100%" height="100%">
-        <AreaChart
-          data={data}
-          accessibilityLayer
-          aria-label={`${field.replaceAll("_", " ")} chart`}
-        >
-          <defs>
-            <linearGradient id={`fill-${field}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={color} stopOpacity={0.18} />
-              <stop offset="100%" stopColor={color} stopOpacity={0} />
-            </linearGradient>
-          </defs>
-          <CartesianGrid
-            vertical={false}
-            stroke="var(--border)"
-            strokeDasharray="3 5"
-          />
-          <XAxis
-            dataKey="time"
-            tick={{ fill: "var(--muted-foreground)", fontSize: 10 }}
-            axisLine={false}
-            tickLine={false}
-            minTickGap={50}
-          />
-          <YAxis
-            tickFormatter={formatNumber}
-            tick={{ fill: "var(--muted-foreground)", fontSize: 10 }}
-            axisLine={false}
-            tickLine={false}
-            width={50}
-          />
-          <Tooltip
-            formatter={(value) => formatNumber(value)}
-            labelFormatter={(_, p) =>
-              p?.[0]?.payload?.timestamp
-                ? new Date(p[0].payload.timestamp).toLocaleString()
-                : ""
-            }
-            contentStyle={{
-              background: "var(--panel)",
-              border: "1px solid var(--border)",
-              borderRadius: 7,
-              fontSize: 11,
-            }}
-          />
-          <Area
-            name={field.replaceAll("_", " ")}
-            type="monotone"
-            dataKey={field}
-            stroke={color}
-            strokeWidth={2}
-            fill={`url(#fill-${field})`}
-            connectNulls={false}
-            isAnimationActive={false}
-          />
-        </AreaChart>
-      </ResponsiveContainer>
-    </div>
-  );
-}
-
 export function Catalog({ id }: { id: string }) {
   const [selected, setSelected] = useState("");
   const [search, setSearch] = useState("");
@@ -451,7 +367,7 @@ export function Catalog({ id }: { id: string }) {
           )}
         </Card>
         <div>
-          <div className="stats-grid !grid-cols-3">
+          <div className="stats-grid compact-stats">
             {[
               [
                 "Collections",
@@ -475,9 +391,9 @@ export function Catalog({ id }: { id: string }) {
                 ),
               ],
             ].map(([label, value]) => (
-              <div className="card p-4" key={label}>
-                <p className="text-[10px] text-muted-foreground">{label}</p>
-                <p className="text-xl mt-3">{value}</p>
+              <div className="card stat" key={label}>
+                <p className="stat-label">{label}</p>
+                <p className="stat-value">{value}</p>
               </div>
             ))}
           </div>
@@ -1063,7 +979,7 @@ export function Topology({ id }: { id: string }) {
       <ErrorBox error={query.error} />
       {v && (
         <>
-          <div className="stats-grid !grid-cols-3">
+          <div className="stats-grid compact-stats">
             {[
               [
                 "Deployment",
@@ -1079,9 +995,9 @@ export function Topology({ id }: { id: string }) {
                 members.length || v.shards?.shards?.length || 1,
               ],
             ].map(([label, value]) => (
-              <div className="card p-5" key={String(label)}>
-                <p className="text-[10px] text-muted-foreground">{label}</p>
-                <p className="text-xl mt-3">{value}</p>
+              <div className="card stat" key={String(label)}>
+                <p className="stat-label">{label}</p>
+                <p className="stat-value">{value}</p>
               </div>
             ))}
           </div>

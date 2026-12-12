@@ -22,7 +22,7 @@ export function Dialog({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/65 backdrop-blur-sm" />
+        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/55" />
         <DialogPrimitive.Content
           className={cn("dialog", wide && "dialog-wide", className)}
         >
@@ -34,7 +34,7 @@ export function Dialog({
               {description || "Review the details below."}
             </DialogPrimitive.Description>
             <DialogPrimitive.Close
-              className="absolute right-5 top-5 text-muted-foreground hover:text-foreground"
+              className="absolute right-3 top-3 grid size-9 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
               aria-label="Close"
             >
               <X size={18} />

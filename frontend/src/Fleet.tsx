@@ -1,9 +1,8 @@
 import { useState } from "react";
 import {
-  Activity,
   ArrowUpRight,
-  CircleAlert,
-  CirclePause,
+  ChartNoAxesColumn,
+  Database,
   Plus,
   Search,
   Server,
@@ -33,14 +32,28 @@ export function health(connection: Connection) {
   return "Awaiting first check";
 }
 
+export function EngineIcon({ connection }: { connection: Connection }) {
+  const Icon =
+    connection.config.engine === "clickhouse" ? ChartNoAxesColumn : Database;
+  return (
+    <Icon size={16} data-engine={engineLabel(connection)} aria-hidden="true" />
+  );
+}
+
+export function StatusDot({ connection }: { connection: Connection }) {
+  return (
+    <span
+      className={`status-dot ${connection.config.monitoring === false ? "unknown" : connection.status}`}
+      aria-hidden="true"
+    />
+  );
+}
+
 export function InstanceStatus({ connection }: { connection: Connection }) {
-  const state = health(connection);
   return (
     <span className="instance-status">
-      <span
-        className={`status-dot ${state === "Unmonitored" ? "unknown" : connection.status}`}
-      />
-      {state}
+      <StatusDot connection={connection} />
+      {health(connection)}
     </span>
   );
 }
@@ -65,25 +78,18 @@ export function Fleet({
   const attention = connections.filter((connection) =>
     ["Offline", "Degraded"].includes(health(connection)),
   ).length;
+  const total = connections.length;
   const stats = [
+    { label: "Connected", value: connected, tone: "connected" },
     {
-      icon: Server,
-      label: "Total instances",
-      value: connections.length,
-      tone: "neutral",
-    },
-    { icon: Activity, label: "Connected", value: connected, tone: "healthy" },
-    {
-      icon: CircleAlert,
       label: "Needs attention",
       value: attention,
-      tone: "attention",
+      tone: "degraded",
     },
     {
-      icon: CirclePause,
-      label: "Without a health check",
-      value: connections.length - connected - attention,
-      tone: "neutral",
+      label: "Unchecked",
+      value: total - connected - attention,
+      tone: "unknown",
     },
   ];
   const visible = connections.filter((connection) => {
@@ -106,21 +112,50 @@ export function Fleet({
           <Plus size={16} /> Add instance
         </Button>
       </div>
-      <div className="fleet-stats">
-        {stats.map(({ icon: Icon, label, value, tone }) => (
-          <div className="card fleet-stat" key={label} data-tone={tone}>
-            <span className="fleet-stat-icon">
-              <Icon size={17} />
+      <div className="card fleet-stats">
+        <div className="fleet-stat fleet-total">
+          <span
+            className="health-ring"
+            aria-hidden="true"
+            style={{
+              background: total
+                ? `conic-gradient(var(--success) 0 ${connected / total}turn,
+                  var(--attention-text) 0 ${(connected + attention) / total}turn,
+                  var(--muted-foreground) 0)`
+                : "var(--border)",
+            }}
+          />
+          <div>
+            <span className="stat-label">Total instances</span>
+            <strong>{pending ? "—" : total}</strong>
+          </div>
+        </div>
+        {stats.map(({ label, value, tone }) => (
+          <div className="fleet-stat" key={label}>
+            <span
+              className="stat-label"
+              title={
+                tone === "unknown"
+                  ? "Unmonitored or awaiting first check"
+                  : undefined
+              }
+            >
+              <span className={`status-dot ${tone}`} />
+              {label}
             </span>
-            <span className="fleet-stat-label">{label}</span>
             <strong>{pending ? "—" : value}</strong>
+            {!!total && (
+              <span className="stat-share">
+                {Math.round((value / total) * 100)}%
+              </span>
+            )}
           </div>
         ))}
       </div>
       <div className="card fleet-list">
         <header className="fleet-toolbar">
           <h2>
-            Instances <span>{visible.length}</span>
+            Instances <span>{pending ? "—" : visible.length}</span>
           </h2>
           <div className="fleet-filters">
             <label className="fleet-search">
@@ -191,7 +226,7 @@ export function Fleet({
           </div>
         ) : (
           <div className="table-wrap">
-            <table className="fleet-table">
+            <table className="fleet-table instance-table">
               <thead>
                 <tr>
                   <th>Instance</th>
@@ -213,9 +248,11 @@ export function Fleet({
                         onClick={() => onOpen(connection.id)}
                       >
                         <span className="fleet-instance-icon">
-                          <DatabaseIcon connection={connection} />
+                          <EngineIcon connection={connection} />
                         </span>
-                        <span>
+                        <span
+                          title={`${connection.config.name} · ${endpointLabel(connection) ?? engineLabel(connection)}`}
+                        >
                           <strong>{connection.config.name}</strong>
                           <small>{endpointLabel(connection)}</small>
                         </span>
@@ -225,12 +262,12 @@ export function Fleet({
                     <td>
                       <InstanceStatus connection={connection} />
                     </td>
-                    <td className="mono">
+                    <td className="mono" data-label="Latency">
                       {connection.latency_ms != null
                         ? `${connection.latency_ms} ms`
                         : "—"}
                     </td>
-                    <td>
+                    <td data-label="Last success">
                       {connection.last_success
                         ? new Date(connection.last_success).toLocaleString()
                         : "—"}
@@ -253,15 +290,5 @@ export function Fleet({
         )}
       </div>
     </section>
-  );
-}
-
-function DatabaseIcon({ connection }: { connection: Connection }) {
-  return (
-    <Server
-      size={16}
-      data-engine={engineLabel(connection)}
-      aria-hidden="true"
-    />
   );
 }

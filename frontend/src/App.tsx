@@ -8,13 +8,15 @@ import {
   Network,
   Gauge,
   Plus,
-  ChevronRight,
+  X,
+  Moon,
+  Sun,
+  Monitor,
   Settings2,
   LogOut,
   Menu,
   RefreshCw,
   Trash2,
-  Server,
   Loader2,
   KeyRound,
   Plug,
@@ -41,7 +43,15 @@ import { SelectControl } from "./components/ui/select";
 import { version } from "../package.json";
 import ConnectionEditor from "./ConnectionEditor";
 import PasswordForm from "./PasswordForm";
-import { Fleet, InstanceStatus, endpointLabel, engineLabel } from "./Fleet";
+import {
+  Fleet,
+  EngineIcon,
+  InstanceStatus,
+  StatusDot,
+  endpointLabel,
+  engineLabel,
+  health,
+} from "./Fleet";
 import McpAccess, { type TokenBinding } from "./McpAccess";
 import {
   Overview,
@@ -63,9 +73,9 @@ const pages = [
   ["topology", "Topology", Network],
 ] as const;
 const themeOptions = [
-  { value: "dark", label: "Dark" },
-  { value: "light", label: "Light" },
-  { value: "system", label: "System" },
+  { value: "dark", label: "Dark", icon: Moon },
+  { value: "light", label: "Light", icon: Sun },
+  { value: "system", label: "System", icon: Monitor },
 ];
 const fleetRoute = { page: "instances", selected: "" };
 function currentRoute() {
@@ -231,8 +241,10 @@ export default function App() {
       : page === "mcp-access"
         ? "/mcp-access"
         : "/";
-    if (window.location.pathname !== path)
+    if (window.location.pathname !== path) {
       window.history.pushState(null, "", path);
+      document.documentElement.scrollTop = 0;
+    }
     setRoute({ page, selected });
     setTokenDraft(undefined);
     setMobile(false);
@@ -328,6 +340,8 @@ export default function App() {
         </div>
       </div>
     );
+  const ThemeIcon =
+    themeOptions.find((option) => option.value === theme)?.icon ?? Moon;
   const refresh = () => {
     void query.invalidateQueries({
       predicate: (q) =>
@@ -343,13 +357,13 @@ export default function App() {
         <Brand />
         <Button
           ref={mobileClose}
-          className="mobile-toggle absolute right-3 top-5"
+          className="mobile-toggle absolute right-3 top-4"
           size="icon"
           variant="ghost"
           aria-label="Close navigation"
           onClick={() => setMobile(false)}
         >
-          <ChevronRight size={17} />
+          <X size={17} />
         </Button>
         <div className="sidebar-section">WORKSPACE</div>
         <button
@@ -359,8 +373,8 @@ export default function App() {
         >
           <Gauge size={16} />
           <span>Database instances</span>
-          <span className="ml-auto text-xs">
-            {connections.data?.length || 0}
+          <span className="connection-count">
+            {connections.data?.length ?? "—"}
           </span>
         </button>
         <button
@@ -377,21 +391,16 @@ export default function App() {
             <button
               className={`connection-item ${selected === c.id ? "active" : ""}`}
               key={c.id}
+              aria-current={selected === c.id ? "page" : undefined}
+              title={`${c.config.name} · ${endpointLabel(c) ?? engineLabel(c)}`}
               onClick={() => navigate("overview", c.id)}
             >
-              <Server size={15} />
-              <span className="min-w-0 flex-1">
-                <span className="block text-xs font-medium truncate">
-                  {c.config.name}
-                </span>
-                <span className="block text-[10px] mt-1 text-muted-foreground">
-                  {engineLabel(c)} · {endpointLabel(c)}
-                </span>
+              <EngineIcon connection={c} />
+              <span className="truncate flex-1">{c.config.name}</span>
+              <span className="sr-only">
+                {engineLabel(c)} · {health(c)}
               </span>
-              <span
-                className={`status-dot ${c.status}`}
-                aria-label={c.status}
-              />
+              <StatusDot connection={c} />
             </button>
           ))}
           {!connections.data?.length && (
@@ -402,19 +411,25 @@ export default function App() {
         </div>
         <Button
           variant="outline"
-          className="mt-4 w-full text-xs"
+          className="my-4 w-full shrink-0"
           onClick={() => setEditor(null)}
         >
           <Plus size={14} />
           Add connection
         </Button>
         <div className="sidebar-footer">
-          <div className="flex justify-between items-center">
-            <div>
-              <p className="text-xs font-medium">{session.data.username}</p>
-              <p className="text-[10px] text-muted-foreground mt-1">
-                Workspace administrator
+          <div className="flex items-center gap-3">
+            <span className="avatar" aria-hidden="true">
+              {session.data.username.slice(0, 1).toUpperCase()}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p
+                className="truncate text-sm font-medium"
+                title={session.data.username}
+              >
+                {session.data.username}
               </p>
+              <p className="text-[11px] text-muted-foreground">Administrator</p>
             </div>
             <div className="flex items-center gap-1">
               <Button
@@ -430,6 +445,7 @@ export default function App() {
                 size="icon"
                 variant="ghost"
                 aria-label="Sign out"
+                title="Sign out"
                 onClick={() => void logout()}
               >
                 <LogOut size={15} />
@@ -503,6 +519,7 @@ export default function App() {
             </Breadcrumb>
           </div>
           <div className="theme-selector">
+            <ThemeIcon size={15} aria-hidden="true" />
             <SelectControl
               label="Theme"
               value={theme}
@@ -517,14 +534,13 @@ export default function App() {
             <>
               <div className="page-heading instance-heading">
                 <div>
-                  <div className="instance-engine">
-                    <Server size={14} /> {engineLabel(current)}
-                  </div>
                   <h1>{current.config.name}</h1>
-                  <p className="flex items-center gap-2">
+                  <p className="instance-meta">
                     <InstanceStatus connection={current} />
-                    <span className="text-border">/</span>
-                    <span className="mono text-[11px]">
+                    <span className="instance-engine">
+                      <EngineIcon connection={current} /> {engineLabel(current)}
+                    </span>
+                    <span className="mono text-xs">
                       {endpointLabel(current)}
                     </span>
                   </p>
@@ -541,7 +557,7 @@ export default function App() {
                       }))}
                     />
                   </div>
-                  <Button variant="outline" size="sm" onClick={refresh}>
+                  <Button variant="outline" onClick={refresh}>
                     <RefreshCw size={13} />
                     Refresh
                   </Button>
@@ -549,6 +565,7 @@ export default function App() {
                     variant="outline"
                     size="icon"
                     aria-label="Edit connection"
+                    title="Edit connection"
                     onClick={() => setEditor(current)}
                   >
                     <Settings2 size={15} />
@@ -557,6 +574,8 @@ export default function App() {
                     variant="ghost"
                     size="icon"
                     aria-label="Delete connection"
+                    title="Delete connection"
+                    className="hover:text-destructive"
                     onClick={() => setDeleteTarget(current)}
                   >
                     <Trash2 size={14} />

@@ -1,14 +1,13 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  AreaChart,
-  Area,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  CartesianGrid,
-} from "recharts";
+  Activity,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  HardDrive,
+  ListFilter,
+} from "lucide-react";
+import { Chart } from "./components/Telemetry";
 import { api, connectionPath, type Connection, type Metric } from "./api";
 import { chApi, useCH, type CH } from "./clickhouse-api";
 import { Panel, Grid, Result } from "./ClickHouseUI";
@@ -52,6 +51,10 @@ export default function ClickHouseViews({
     </>
   );
 }
+function formatRate(value?: number | null) {
+  return value == null ? "—" : `${formatBytes(value)}/s`;
+}
+
 function Overview({
   connection,
   capabilities,
@@ -101,32 +104,47 @@ function Overview({
           The last sample is stale. Waiting for monitoring to recover.
         </p>
       )}
-      <div className="grid md:grid-cols-4 gap-4 mb-5">
+      <div className="stats-grid clickhouse-stats">
         {[
-          ["Memory tracking", formatBytes(m?.memory_bytes)],
-          ["Active queries", formatNumber(m?.clickhouse?.active_queries)],
-          ["Queries / second", formatNumber(m?.clickhouse?.queries_per_second)],
-          [
-            "Disk read / second",
-            `${formatBytes(m?.clickhouse?.read_bytes_per_second)}/s`,
-          ],
-          [
-            "Disk write / second",
-            `${formatBytes(m?.clickhouse?.written_bytes_per_second)}/s`,
-          ],
-          ["Server", capabilities?.source || "Unavailable"],
-          ["Version", capabilities?.server_version || "Unavailable"],
-        ].map(([title, value]) => (
-          <div className="card p-5" key={title}>
-            <p className="text-xs text-muted-foreground">{title}</p>
-            <p className="text-xl mt-3 mono break-all">{value}</p>
+          {
+            icon: HardDrive,
+            title: "Memory tracking",
+            value: formatBytes(m?.memory_bytes),
+          },
+          {
+            icon: ListFilter,
+            title: "Active queries",
+            value: formatNumber(m?.clickhouse?.active_queries),
+          },
+          {
+            icon: Activity,
+            title: "Queries / second",
+            value: formatNumber(m?.clickhouse?.queries_per_second),
+          },
+          {
+            icon: ArrowDownToLine,
+            title: "Disk read / second",
+            value: formatRate(m?.clickhouse?.read_bytes_per_second),
+          },
+          {
+            icon: ArrowUpFromLine,
+            title: "Disk write / second",
+            value: formatRate(m?.clickhouse?.written_bytes_per_second),
+          },
+        ].map(({ icon: Icon, title, value }) => (
+          <div className="card stat" key={title}>
+            <p className="stat-label">
+              {title}
+              <Icon size={15} />
+            </p>
+            <p className="stat-value">{value}</p>
           </div>
         ))}
       </div>
       <Panel
         title="Server history"
         action={
-          <div className="flex gap-2">
+          <div className="history-controls">
             <SelectControl
               label="Metric"
               value={series}
@@ -160,44 +178,26 @@ function Overview({
         }
       >
         {data.some((r) => r.value != null) ? (
-          <div className="h-64 p-4">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={data}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis
-                  dataKey="timestamp"
-                  tickFormatter={(t) => new Date(t).toLocaleTimeString()}
-                />
-                <YAxis
-                  tickFormatter={(v) =>
-                    series.includes("bytes") ? formatBytes(v) : formatNumber(v)
-                  }
-                />
-                <Tooltip
-                  labelFormatter={(t) => new Date(Number(t)).toLocaleString()}
-                  formatter={(v) =>
-                    series.includes("bytes")
-                      ? formatBytes(Number(v))
-                      : formatNumber(Number(v))
-                  }
-                />
-                <Area
-                  type="monotone"
-                  dataKey="value"
-                  stroke="var(--primary)"
-                  fill="var(--primary)"
-                  fillOpacity={0.15}
-                  connectNulls={false}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
+          <Chart
+            data={data}
+            field="value"
+            label={series.replaceAll("_", " ")}
+            format={series.includes("bytes") ? formatBytes : formatNumber}
+          />
         ) : (
           <Empty
             title="Waiting for metrics"
             description="Rate charts need two successful samples. Missing permissions and outages appear as gaps."
           />
         )}
+        <div className="server-meta">
+          <span>
+            Server <code>{capabilities?.source || "Unavailable"}</code>
+          </span>
+          <span>
+            Version <code>{capabilities?.server_version || "Unavailable"}</code>
+          </span>
+        </div>
       </Panel>
       {capabilities && (
         <Panel title="Available features">

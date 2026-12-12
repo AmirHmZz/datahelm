@@ -69,7 +69,8 @@ test("copy a database with confirmation and recover progress after navigation an
       ids.push((await response.json()).id);
     }
     await page.reload();
-    await page
+    const sidebar = page.getByRole("complementary");
+    await sidebar
       .getByRole("button", { name: /Browser copy server 8 MongoDB/ })
       .click();
     await page.getByRole("button", { name: "Databases", exact: true }).click();
@@ -98,7 +99,7 @@ test("copy a database with confirmation and recover progress after navigation an
     await expect(dialog).toHaveCount(0);
     await page.getByRole("button", { name: "Overview", exact: true }).click();
     await page.reload();
-    await page
+    await sidebar
       .getByRole("button", { name: /Browser copy server 9 MongoDB/ })
       .click();
     await page.getByRole("button", { name: "Databases", exact: true }).click();
