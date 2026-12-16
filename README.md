@@ -5,7 +5,7 @@
   <img src="frontend/public/graphics/logos/datahelm-light.svg" alt="DataHelm." width="300" />
 </picture>
 
-A self-hosted MongoDB 8+ and ClickHouse 26.8+ administration dashboard. Rust/Axum serves a React, shadcn/ui, and Tailwind frontend. Supports encrypted saved connections, TLS, SSH tunnels, database metadata, users and roles, active operations, topology, and seven days of metrics. MongoDB also supports node-specific profiling, database copying with destination replacement, and a native MCP endpoint with access governed by MongoDB grants.
+A self-hosted MongoDB 8+, ClickHouse 26.8+ and PostgreSQL 16+ administration dashboard. Rust/Axum serves a React, shadcn/ui, and Tailwind frontend. Supports encrypted saved connections, TLS, SSH tunnels, database metadata, users and roles, active operations, topology, and seven days of metrics. All three engines support MCP access governed by native database grants. MongoDB also supports node-specific profiling and database copying with destination replacement.
 
 ## Start with Docker
 
@@ -58,6 +58,22 @@ For an existing deployment created using the former `setup.mjs`, import the **or
 
 The secret variables also accept values without `_FILE` for environments with a secret injector. Explicitly configured unreadable files cause startup failure, without silently generating replacements. Administrator identity and password hash are persisted on first boot; changing bootstrap variables does not reset an existing account. Sessions expire after 12 hours. Login and password-change verification are each limited to five attempts per minute across the single administrator account. An incorrect master key fails startup rather than silently replacing saved records. Keep bootstrap logs private until the temporary password has been changed.
 
+## Adding an instance
+
+Choose **Add instance**, select an engine and enter the connection details. Expand **TLS / SSL** or **SSH tunnel** to configure transport. Use **Test connection** before saving to verify connectivity. Editing opens the configuration form directly. To change engines, create a new instance.
+
+## PostgreSQL access and behavior
+
+Use PostgreSQL 16 or newer. Enter the host, TCP port (default 5432), initial database (default `postgres`), login role and password. Enable TLS to verify the server hostname and trust chain, including over SSH. Upload a PEM CA for private certificates. The host must be reachable from the backend or SSH host.
+
+The database selector changes the database for catalog views, privileges, operations and query statistics. The selected database is recorded in the page URL. The initial database remains the entry point for discovery and background monitoring. A role needs CONNECT and the appropriate schema and object permissions. The database server can impose additional connection restrictions.
+
+- **Overview** reports cluster counters across databases, with history retained for seven days. The current database size and server version are shown separately.
+- **Users & roles** manages cluster roles, memberships and direct grants. Default privileges apply to future objects created by the connected account. PostgreSQL enforces role administration, ownership and grant options.
+- **Operations** uses `pg_stat_activity`. Viewing other sessions' details can require `pg_read_all_stats`. Cancelling or terminating another user's session requires appropriate privileges such as `pg_signal_backend`. Review the target before confirming.
+- **Query statistics** reads aggregates from [pg_stat_statements](https://www.postgresql.org/docs/16/pgstatstatements.html). An administrator must load it through `shared_preload_libraries` and install the extension in each database where statistics are needed. Datahelm does not install it.
+- **Topology** shows WAL positions, streaming replication and replication slots. Empty results are normal on a standalone server.
+
 ## MongoDB access and behavior
 
 - Use a dedicated MongoDB account. A `root` account enables all features for evaluation; choose narrower resource privileges for production. Monitoring commonly needs `clusterMonitor`, database statistics access, and read access to the relevant `system.profile` collections. User/role management needs the corresponding `viewUser`, `createUser`, `changePassword`, `grantRole`, `revokeRole`, `dropUser`, `viewRole`, `createRole`, and `dropRole` actions. Role updates also require the relevant grant/revoke actions. MongoDB always enforces the final resource-level authorization.
@@ -68,6 +84,29 @@ The secret variables also accept values without `_FILE` for environments with a 
 - Current operations are scoped to the connected node, including local router operations on `mongos`. Cancellation is manual, requires confirmation, and rechecks a short-lived encrypted operation reference on its original node. Internal and DataHelm operations are excluded from cancellation.
 - Profiling is node-specific. To change a replica-set member's profiler, save a single-host connection with direct mode enabled. `mongos` cannot store profiler records; use its recent diagnostic slow log or a direct `mongod` connection. One-click enable uses level 1 and preserves sampling/filter settings. Changing `slowms` also affects that node's diagnostic slow logging. Query contents remain in MongoDB; DataHelm does not persist profile/log payloads.
 - Database/collection browsing and built-in roles are read-only. The explicit database-copy action can replace a destination database. Administrative changes are recorded in `/api/v1/audit` without passwords or query bodies.
+
+## MCP access
+
+Open **MCP Access** and select an instance, recipient, account, database and expiry. Tokens are shown once and expire after 30 days by default. Existing MongoDB tokens remain valid after upgrading. The API uses `auth_database` for MongoDB's authentication database or the SQL account's default database.
+
+Use Streamable HTTP with a client configuration like the following. Substitute the host and use the client's secret storage for the bearer token.
+
+```json
+{
+  "url": "https://your-datahelm-host/mcp",
+  "headers": { "Authorization": "Bearer <token>" }
+}
+```
+
+### PostgreSQL and ClickHouse
+
+Enroll a password-authenticated login on the selected instance. The database account determines access, including **writes and destructive statements**. Use a dedicated read-only account for clients that only need reads. The default database is a starting point. Tools accept an optional `database` argument for other databases accessible to the same account. Each SQL call authenticates independently with the assigned account and instance transport settings. Session changes do not persist across calls.
+
+- Both engines expose `connect`, `disconnect`, `list_databases`, `list_tables`, `describe_table`, `list_roles`, `list_privileges`, `execute_sql`, `explain_query`, `server_status`, `active_queries`, `replication_status` and `export`.
+- PostgreSQL adds `list_schemas`, `list_indexes`, `list_functions` and `query_statistics`. PostgreSQL SQL results use text values and JSON nulls.
+- ClickHouse adds `list_columns`, `list_users` and `query_history`. Omit explicit FORMAT clauses so Datahelm can decode JSON.
+- Supply `table` and, for PostgreSQL, optional `schema` to describe a table. Supply `sql` for execution, explanations and exports. Results are limited to 1,000 rows and 1 MiB. Check the database before retrying a timed-out or oversized write. Exports expire after five minutes or at token expiry, whichever is earlier.
+- Revocation, instance removal or retargeting and account deletion through the dashboard disable affected tokens. After an external credential change, enter the current password during token enrollment.
 
 ### MongoDB MCP access
 
@@ -154,7 +193,9 @@ cargo test mongo_administration_end_to_end -- --ignored --nocapture
 
 These tests create uniquely named databases, users, and roles and remove them on successful completion. Never point them at production. Browser tests use `DATAHELM_E2E_URL` and `DATAHELM_E2E_PASSWORD_FILE`, with a locally configured test instance.
 
-To exercise all MCP tools and check permission isolation, set `DATAHELM_MCP_TEST_URIS` to two disposable authenticated MongoDB fixture URIs separated by a semicolon, then run `cargo test mcp_tools_and_permissions_end_to_end -- --ignored`.
+Run `bun scripts/test-sql.mjs --browser` with a freshly built `datahelm:phase1` Docker image for disposable PostgreSQL and ClickHouse dashboard and MCP checks. Set `PG_VERSION=17` to exercise PostgreSQL 17 in place of 16. The runner uses localhost ports 18084, 28124 and 28432.
+
+To exercise all MongoDB MCP tools and check permission isolation, set `DATAHELM_MCP_TEST_URIS` to two disposable authenticated MongoDB fixture URIs separated by a semicolon, then run `cargo test mcp_tools_and_permissions_end_to_end -- --ignored`.
 
 Container checks use the same Linux environment as deployment:
 

@@ -62,6 +62,7 @@ import {
   Access,
 } from "./Views";
 
+const PostgreSQLViews = lazy(() => import("./PostgreSQLViews"));
 const ClickHouseViews = lazy(() => import("./ClickHouseViews"));
 
 const pages = [
@@ -235,13 +236,19 @@ export default function App() {
     mobileClose.current?.focus();
     return () => mobileToggle.current?.focus();
   }, [mobile]);
-  function navigate(page: string, selected = "") {
+  function navigate(
+    page: string,
+    selected = "",
+    database = selected && selected === current?.id && current.config.postgresql
+      ? new URLSearchParams(location.search).get("database")
+      : null,
+  ) {
     const path = selected
-      ? `/instances/${encodeURIComponent(selected)}/${page}`
+      ? `/instances/${encodeURIComponent(selected)}/${page}${database ? "?database=" + encodeURIComponent(database) : ""}`
       : page === "mcp-access"
         ? "/mcp-access"
         : "/";
-    if (window.location.pathname !== path) {
+    if (window.location.pathname + window.location.search !== path) {
       window.history.pushState(null, "", path);
       document.documentElement.scrollTop = 0;
     }
@@ -258,7 +265,8 @@ export default function App() {
         queryFn: () => api<Connection[]>("/connections"),
         staleTime: 0,
       });
-      navigate("overview", id);
+      navigate("overview", id, null);
+      query.removeQueries({ queryKey: ["postgresql", id] });
       void query.invalidateQueries({ queryKey: ["capabilities", id] });
       setToast("Connection saved");
     } catch (e) {
@@ -591,15 +599,31 @@ export default function App() {
                     aria-current={page === key ? "page" : undefined}
                   >
                     <Icon size={14} />
-                    {current.config.engine === "clickhouse" && key === "queries"
-                      ? "Query history"
-                      : label}
+                    {current.config.postgresql && key === "queries"
+                      ? "Query statistics"
+                      : current.config.engine === "clickhouse" &&
+                          key === "queries"
+                        ? "Query history"
+                        : label}
                   </button>
                 ))}
               </nav>
               {current.error && <ErrorBox error={current.error} />}
               <div key={current.id}>
-                {current.config.engine === "clickhouse" ? (
+                {current.config.postgresql ? (
+                  <Suspense fallback={<Loading />}>
+                    <PostgreSQLViews
+                      connection={current}
+                      page={page}
+                      database={
+                        new URLSearchParams(location.search).get("database") ||
+                        current.config.postgresql.database
+                      }
+                      switchDb={(db) => navigate(page, current.id, db)}
+                      notify={setToast}
+                    />
+                  </Suspense>
+                ) : current.config.engine === "clickhouse" ? (
                   <Suspense fallback={<Loading />}>
                     <ClickHouseViews
                       connection={current}

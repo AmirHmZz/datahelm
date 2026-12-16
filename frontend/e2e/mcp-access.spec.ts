@@ -76,10 +76,13 @@ test("manage access from the fleet workspace on desktop and mobile", async ({
     const issue = page.getByRole("dialog", { name: "Issue MCP token" });
     await issue.getByLabel("Recipient").fill(recipient);
     await issue
-      .getByRole("combobox", { name: "MongoDB instance", exact: true })
+      .getByRole("combobox", { name: "Database instance", exact: true })
       .click();
     await page
-      .getByRole("option", { name: "Browser MCP fixture", exact: true })
+      .getByRole("option", {
+        name: "Browser MCP fixture · MongoDB",
+        exact: true,
+      })
       .click();
     await issue.getByLabel("MongoDB username").fill(user);
     await issue

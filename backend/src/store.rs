@@ -42,6 +42,18 @@ impl Store {
                 .await
                 .map_err(|_| "Cannot update storage schema")?;
         }
+        if !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mcp_tokens') WHERE name='engine')",
+        )
+        .fetch_one(&pool)
+        .await
+        .map_err(|_| "Cannot inspect MCP schema")?
+        {
+            sqlx::query("ALTER TABLE mcp_tokens ADD COLUMN engine TEXT NOT NULL DEFAULT 'mongodb'")
+                .execute(&pool)
+                .await
+                .map_err(|_| "Cannot update MCP schema")?;
+        }
         let admin_columns = sqlx::query("PRAGMA table_info(admin)")
             .fetch_all(&pool)
             .await
@@ -109,6 +121,10 @@ impl Store {
                 latency_ms: row.get("latency_ms"),
                 error: row.get("error"),
                 has_password: c.password.as_ref().is_some_and(|x| !x.is_empty())
+                    || c.postgresql
+                        .as_ref()
+                        .and_then(|p| p.password.as_ref())
+                        .is_some_and(|p| !p.is_empty())
                     || c.clickhouse
                         .as_ref()
                         .and_then(|ch| ch.password.as_ref())

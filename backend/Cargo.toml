@@ -28,6 +28,12 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zeroize = { version = "1", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "socks", "json", "stream"] }
 rmcp = { version = "3.9.0", features = ["transport-streamable-http-server"] }
+tokio-postgres = "0.7"
+tokio-postgres-rustls = "0.13"
+rustls-native-certs = "0.8"
+rustls-pemfile = "2"
+tokio-socks = "0.5"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

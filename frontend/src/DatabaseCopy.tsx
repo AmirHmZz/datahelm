@@ -38,7 +38,9 @@ export default function DatabaseCopy({
     refetchInterval: 3000,
   });
   const mongo =
-    connections.data?.filter((c) => c.config.engine !== "clickhouse") || [];
+    connections.data?.filter(
+      (c) => (c.config.engine ?? "mongodb") === "mongodb",
+    ) || [];
   const source = mongo.find((c) => c.id === id);
   const destination = mongo.find((c) => c.id === destinationId);
   const busy = jobs.data?.some(active);
