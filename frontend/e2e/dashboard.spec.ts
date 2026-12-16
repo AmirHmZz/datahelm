@@ -75,7 +75,8 @@ test("sign in, save a connection, inspect all pages, preserve secrets, and confi
     .getByRole("button", { name: "Add connection", exact: true })
     .first()
     .click();
-  await page.getByLabel("Connection name").fill("Browser validation");
+  await page.getByRole("button", { name: "MongoDB", exact: true }).click();
+  await page.getByLabel("Instance name").fill("Browser validation");
   await select(page, "Connection method", "Connection URI");
   await page
     .getByLabel(/MongoDB URI/)
@@ -90,7 +91,7 @@ test("sign in, save a connection, inspect all pages, preserve secrets, and confi
     timeout: 20000,
   });
   await page
-    .getByRole("button", { name: "Save connection", exact: true })
+    .getByRole("button", { name: "Save instance", exact: true })
     .click();
   await expect(
     page.getByRole("heading", { name: "Browser validation", exact: true }),

@@ -37,6 +37,8 @@ async fn state() -> AppState {
     AppState {
         store,
         provider: Arc::new(MongoProvider::new("unused".into())),
+        mcp: Default::default(),
+        postgres: Default::default(),
         clickhouse: Default::default(),
         login_attempts: Default::default(),
         secure_cookie: true,

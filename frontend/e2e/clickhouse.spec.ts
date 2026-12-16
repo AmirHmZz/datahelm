@@ -23,8 +23,8 @@ test("ClickHouse connection, catalog, access actions, and engine switching", asy
     .getByRole("button", { name: "Add connection", exact: true })
     .first()
     .click();
-  await select(page, "Database engine", "ClickHouse");
-  await page.getByLabel("Connection name").fill("Browser ClickHouse");
+  await page.getByRole("button", { name: "ClickHouse", exact: true }).click();
+  await page.getByLabel("Instance name").fill("Browser ClickHouse");
   await page.getByLabel("HTTP(S) endpoint").fill("http://clickhouse:8123");
   await page.getByLabel("Username", { exact: true }).fill("operator");
   await page.getByLabel("Password", { exact: true }).fill("datahelm-test-only");
@@ -33,7 +33,7 @@ test("ClickHouse connection, catalog, access actions, and engine switching", asy
     .click();
   await expect(page.getByText(/Connection successful/)).toBeVisible();
   await page
-    .getByRole("button", { name: "Save connection", exact: true })
+    .getByRole("button", { name: "Save instance", exact: true })
     .click();
   await expect(
     page.getByRole("heading", { name: "Browser ClickHouse", exact: true }),
@@ -42,8 +42,8 @@ test("ClickHouse connection, catalog, access actions, and engine switching", asy
     .getByRole("button", { name: "Edit connection", exact: true })
     .click();
   await expect(
-    page.getByRole("combobox", { name: "Database engine" }),
-  ).toBeDisabled();
+    page.getByRole("button", { name: "Back to database engines" }),
+  ).toHaveCount(0);
   await page
     .getByRole("button", { name: "Test connection", exact: true })
     .click();
@@ -99,11 +99,12 @@ test("ClickHouse connection, catalog, access actions, and engine switching", asy
     .getByRole("button", { name: "Add connection", exact: true })
     .first()
     .click();
-  await page.getByLabel("Connection name").fill("Browser MongoDB offline");
+  await page.getByRole("button", { name: "MongoDB", exact: true }).click();
+  await page.getByLabel("Instance name").fill("Browser MongoDB offline");
   await page.getByLabel("Hosts and ports").fill("127.0.0.1:1");
   await page.getByLabel("Collect server metrics every five seconds").uncheck();
   await page
-    .getByRole("button", { name: "Save connection", exact: true })
+    .getByRole("button", { name: "Save instance", exact: true })
     .click();
   await expect(
     page.getByRole("heading", { name: "Browser MongoDB offline", exact: true }),

@@ -36,7 +36,6 @@ type Entries = HashMap<String, Arc<OnceCell<Arc<Entry>>>>;
 pub struct MongoProvider {
     clients: Mutex<Entries>,
     pub(crate) copy_gate: Mutex<()>,
-    pub(crate) mcp: crate::mcp::Runtime,
     runtime: String,
 }
 pub(crate) fn error(e: mongodb::error::Error) -> String {
@@ -123,7 +122,6 @@ impl MongoProvider {
         Self {
             clients: Mutex::new(HashMap::new()),
             copy_gate: Mutex::new(()),
-            mcp: Default::default(),
             runtime,
         }
     }
@@ -328,7 +326,7 @@ impl MongoProvider {
         let entry = self.connect(config).await?;
         let hello = run(&entry.client, "admin", doc! {"hello":1}).await?;
         Ok(
-            json!({"ok":true,"latency_ms":start.elapsed().as_millis(),"topology":if hello.get_str("msg").ok()==Some("isdbgrid") {"sharded"} else if hello.contains_key("setName") {"replica_set"} else {"standalone"}}),
+            json!({"ok":true,"server_version":run(&entry.client,"admin",doc!{"buildInfo":1}).await.ok().and_then(|d|d.get_str("version").ok().map(str::to_owned)),"latency_ms":start.elapsed().as_millis(),"topology":if hello.get_str("msg").ok()==Some("isdbgrid") {"sharded"} else if hello.contains_key("setName") {"replica_set"} else {"standalone"}}),
         )
     }
     pub async fn command(
@@ -900,7 +898,12 @@ pub fn start_monitor(state: AppState) {
                     let old = previous.get(&c.id).cloned();
                     async move {
                         let start = std::time::Instant::now();
-                        let result = if c.config.engine == DatabaseEngine::Clickhouse {
+                        let result = if c.config.engine == DatabaseEngine::Postgresql {
+                            state
+                                .postgres
+                                .sample(&state.store, &c.id, old.as_ref(), now)
+                                .await
+                        } else if c.config.engine == DatabaseEngine::Clickhouse {
                             state
                                 .clickhouse
                                 .sample(&state.store, &c.id, old.as_ref(), now)
@@ -922,6 +925,7 @@ pub fn start_monitor(state: AppState) {
                             Err(err) => {
                                 state.provider.invalidate(&c.id).await;
                                 state.clickhouse.invalidate(&c.id).await;
+                                state.postgres.invalidate(&c.id).await;
                                 state
                                     .store
                                     .status(&c.id, Some(&err), start.elapsed().as_millis() as i64)

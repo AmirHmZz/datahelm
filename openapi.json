@@ -1441,6 +1441,109 @@
         }
       }
     },
+    "/api/v1/connections/{id}/postgresql": {
+      "get": {
+        "tags": [],
+        "operationId": "inspect",
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PgView"
+            }
+          },
+          {
+            "name": "database",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "schema",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "table",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {}
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "change",
+        "parameters": [
+          {
+            "name": "database",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PgChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/connections/{id}/profiler": {
       "get": {
         "tags": [],
@@ -2199,6 +2302,16 @@
               "null"
             ]
           },
+          "postgresql": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PostgreSqlConfig"
+              }
+            ]
+          },
           "replica_set": {
             "type": "string"
           },
@@ -2424,7 +2537,8 @@
         "type": "string",
         "enum": [
           "mongodb",
-          "clickhouse"
+          "clickhouse",
+          "postgresql"
         ]
       },
       "DatabaseRow": {
@@ -2828,6 +2942,237 @@
             "type": "string"
           },
           "new_password": {
+            "type": "string"
+          }
+        }
+      },
+      "PgChange": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "name",
+              "create",
+              "login",
+              "inherit",
+              "createdb",
+              "createrole",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "role"
+                ]
+              },
+              "create": {
+                "type": "boolean"
+              },
+              "createdb": {
+                "type": "boolean"
+              },
+              "createrole": {
+                "type": "boolean"
+              },
+              "inherit": {
+                "type": "boolean"
+              },
+              "login": {
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              },
+              "password": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "name",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "drop"
+                ]
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "role",
+              "member",
+              "revoke",
+              "admin",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "membership"
+                ]
+              },
+              "admin": {
+                "type": "boolean"
+              },
+              "member": {
+                "type": "string"
+              },
+              "revoke": {
+                "type": "boolean"
+              },
+              "role": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "role",
+              "kind",
+              "schema",
+              "object",
+              "column",
+              "privilege",
+              "revoke",
+              "grant_option",
+              "defaults",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "privilege"
+                ]
+              },
+              "column": {
+                "type": "string"
+              },
+              "defaults": {
+                "type": "boolean"
+              },
+              "grant_option": {
+                "type": "boolean"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "object": {
+                "type": "string"
+              },
+              "privilege": {
+                "type": "string"
+              },
+              "revoke": {
+                "type": "boolean"
+              },
+              "role": {
+                "type": "string"
+              },
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "pid",
+              "backend_start",
+              "terminate",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "signal"
+                ]
+              },
+              "backend_start": {
+                "type": "string"
+              },
+              "pid": {
+                "type": "integer",
+                "format": "int32"
+              },
+              "query_start": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "terminate": {
+                "type": "boolean"
+              }
+            }
+          }
+        ]
+      },
+      "PgView": {
+        "type": "string",
+        "enum": [
+          "databases",
+          "status",
+          "schemas",
+          "tables",
+          "columns",
+          "constraints",
+          "indexes",
+          "functions",
+          "roles",
+          "memberships",
+          "privileges",
+          "activity",
+          "statistics",
+          "replication",
+          "wal",
+          "slots"
+        ]
+      },
+      "PostgreSqlConfig": {
+        "type": "object",
+        "required": [
+          "host",
+          "port",
+          "username",
+          "database"
+        ],
+        "properties": {
+          "database": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "username": {
             "type": "string"
           }
         }
@@ -3243,6 +3588,7 @@
       "Token": {
         "type": "object",
         "required": [
+          "engine",
           "id",
           "recipient",
           "instance_id",
@@ -3258,6 +3604,9 @@
           "created_at": {
             "type": "integer",
             "format": "int64"
+          },
+          "engine": {
+            "type": "string"
           },
           "expires_at": {
             "type": "integer",

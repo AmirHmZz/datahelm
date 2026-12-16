@@ -39,14 +39,11 @@ test("ClickHouse connection fields replace MongoDB fields and send a typed confi
     );
   const saved = vi.fn();
   render(<ConnectionEditor onClose={vi.fn()} onSaved={saved} />);
-  fireEvent.keyDown(screen.getByRole("combobox", { name: "Database engine" }), {
-    key: "ArrowDown",
-  });
-  fireEvent.click(await screen.findByRole("option", { name: "ClickHouse" }));
+  fireEvent.click(screen.getByRole("button", { name: "ClickHouse" }));
   expect(
     screen.queryByRole("combobox", { name: "Connection method" }),
   ).not.toBeInTheDocument();
-  fireEvent.change(screen.getByLabelText("Connection name"), {
+  fireEvent.change(screen.getByLabelText("Instance name"), {
     target: { value: "Warehouse" },
   });
   expect(screen.getByLabelText("HTTP(S) endpoint")).toHaveValue(
@@ -55,7 +52,7 @@ test("ClickHouse connection fields replace MongoDB fields and send a typed confi
   fireEvent.change(screen.getByLabelText("Password", { exact: true }), {
     target: { value: "secret" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Save connection" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save instance" }));
   await vi.waitFor(() => expect(saved).toHaveBeenCalledWith("new"));
   const body = JSON.parse(fetcher.mock.calls[0][1]!.body as string);
   expect(body.engine).toBe("clickhouse");

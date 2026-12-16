@@ -548,6 +548,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/connections/{id}/postgresql": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["inspect"];
+        put?: never;
+        post: operations["change"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/connections/{id}/profiler": {
         parameters: {
             query?: never;
@@ -739,6 +755,7 @@ export interface components {
             monitoring?: boolean;
             name: string;
             password?: string | null;
+            postgresql?: null | components["schemas"]["PostgreSqlConfig"];
             replica_set?: string;
             ssh?: components["schemas"]["SshConfig"];
             tls?: components["schemas"]["TlsConfig"];
@@ -800,7 +817,7 @@ export interface components {
         /** @enum {string} */
         CopyStatus: "queued" | "running" | "succeeded" | "failed" | "interrupted";
         /** @enum {string} */
-        DatabaseEngine: "mongodb" | "clickhouse";
+        DatabaseEngine: "mongodb" | "clickhouse" | "postgresql";
         DatabaseRow: {
             engine: string;
             name: string;
@@ -902,6 +919,58 @@ export interface components {
         PasswordChange: {
             current_password: string;
             new_password: string;
+        };
+        PgChange: {
+            /** @enum {string} */
+            action: "role";
+            create: boolean;
+            createdb: boolean;
+            createrole: boolean;
+            inherit: boolean;
+            login: boolean;
+            name: string;
+            password?: string | null;
+        } | {
+            /** @enum {string} */
+            action: "drop";
+            name: string;
+        } | {
+            /** @enum {string} */
+            action: "membership";
+            admin: boolean;
+            member: string;
+            revoke: boolean;
+            role: string;
+        } | {
+            /** @enum {string} */
+            action: "privilege";
+            column: string;
+            defaults: boolean;
+            grant_option: boolean;
+            kind: string;
+            object: string;
+            privilege: string;
+            revoke: boolean;
+            role: string;
+            schema: string;
+        } | {
+            /** @enum {string} */
+            action: "signal";
+            backend_start: string;
+            /** Format: int32 */
+            pid: number;
+            query_start?: string | null;
+            terminate: boolean;
+        };
+        /** @enum {string} */
+        PgView: "databases" | "status" | "schemas" | "tables" | "columns" | "constraints" | "indexes" | "functions" | "roles" | "memberships" | "privileges" | "activity" | "statistics" | "replication" | "wal" | "slots";
+        PostgreSqlConfig: {
+            database: string;
+            host: string;
+            password?: string | null;
+            /** Format: int32 */
+            port: number;
+            username: string;
         };
         PrivilegeRow: {
             level: string;
@@ -1011,6 +1080,7 @@ export interface components {
             auth_database: string;
             /** Format: int64 */
             created_at: number;
+            engine: string;
             /** Format: int64 */
             expires_at: number;
             id: string;
@@ -2058,6 +2128,59 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["KillRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    inspect: {
+        parameters: {
+            query: {
+                view: components["schemas"]["PgView"];
+                database?: string;
+                schema?: string;
+                table?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown[];
+                };
+            };
+        };
+    };
+    change: {
+        parameters: {
+            query: {
+                database: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PgChange"];
             };
         };
         responses: {

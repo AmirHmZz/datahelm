@@ -281,6 +281,21 @@ impl ClickHouseProvider {
         Self::execute(&entry, sql, false).await?;
         Ok(())
     }
+    pub async fn mcp_query(config: &ConnectionConfig, sql: &str) -> Result<Value, String> {
+        let entry = Self::connect(config).await?;
+        let bytes = Self::execute(&entry, sql, true).await?;
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            return Ok(json!({"rows":[],"ok":true}));
+        }
+        let v: Value = serde_json::from_slice(&bytes).map_err(
+            |_| "Expected ClickHouse JSON. Omit explicit FORMAT and check writes before retrying",
+        )?;
+        let rows = v["data"].as_array().ok_or("Missing ClickHouse rows")?;
+        if rows.len() > MAX_ROWS {
+            return Err("Too many rows".into());
+        }
+        Ok(json!({"rows":rows,"rowCount":rows.len()}))
+    }
     pub async fn test(&self, c: &ConnectionConfig) -> Result<Value, String> {
         let start = std::time::Instant::now();
         let entry = Self::connect(c).await?;

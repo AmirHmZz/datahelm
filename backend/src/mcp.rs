@@ -1,4 +1,5 @@
 mod protocol;
+mod sql;
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -29,8 +30,7 @@ pub(crate) use protocol::router;
 
 const TOKEN_PREFIX: &str = "dhm_";
 const DAY: i64 = 86_400_000;
-const TOKEN_COLUMNS: &str =
-    "id, recipient, instance_id, auth_database, username, created_at, expires_at, revoked_at";
+const TOKEN_COLUMNS: &str = "id, engine, recipient, instance_id, auth_database, username, created_at, expires_at, revoked_at";
 
 type CachedPool = (String, Instant, Arc<Entry>);
 
@@ -60,7 +60,8 @@ pub(crate) fn start_cleanup(state: AppState) {
         let mut timer = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             timer.tick().await;
-            let runtime = &state.provider.mcp;
+            state.postgres.cleanup().await;
+            let runtime = &state.mcp;
             let now = now();
             runtime
                 .exports
@@ -155,7 +156,7 @@ impl Binding {
         .execute(&state.store.pool)
         .await
         .map_err(storage)?;
-        state.provider.mcp.pools.lock().await.remove(self);
+        state.mcp.pools.lock().await.remove(self);
         Ok(())
     }
 
@@ -174,7 +175,7 @@ impl Binding {
         .await
         .map_err(storage)?;
         tx.commit().await.map_err(storage)?;
-        state.provider.mcp.pools.lock().await.remove(self);
+        state.mcp.pools.lock().await.remove(self);
         Ok(())
     }
 
@@ -190,7 +191,7 @@ impl Binding {
     }
 
     async fn entry(&self, state: &AppState) -> Result<Arc<Entry>, String> {
-        let runtime = &state.provider.mcp;
+        let runtime = &state.mcp;
         let (password, revision) = self
             .password(&state.store)
             .await?
@@ -222,7 +223,11 @@ impl Binding {
 }
 
 pub(crate) fn target_changed(old: &ConnectionConfig, next: &ConnectionConfig) -> bool {
-    old.mode != next.mode
+    old.postgresql.as_ref().map(|p| (&p.host, p.port))
+        != next.postgresql.as_ref().map(|p| (&p.host, p.port))
+        || old.clickhouse.as_ref().map(|p| &p.endpoint)
+            != next.clickhouse.as_ref().map(|p| &p.endpoint)
+        || old.mode != next.mode
         || (old.mode == "uri" && uri_target_changed(old.uri.as_deref(), next.uri.as_deref()))
         || (old.mode != "uri"
             && (old.hosts != next.hosts
@@ -272,7 +277,6 @@ pub(crate) async fn revoke_instance(tx: &mut SqliteConnection, id: &str) -> Resu
 
 pub(crate) async fn invalidate_instance(state: &AppState, id: &str) {
     state
-        .provider
         .mcp
         .pools
         .lock()
@@ -282,6 +286,7 @@ pub(crate) async fn invalidate_instance(state: &AppState, id: &str) {
 
 #[derive(Clone, Serialize, ToSchema, FromRow)]
 struct Token {
+    engine: String,
     id: String,
     recipient: String,
     instance_id: String,
@@ -351,16 +356,24 @@ async fn issue_token(
         || expires_at <= created_at
         || expires_at > created_at + 3650 * DAY
         || input.username.trim().is_empty()
-        || input.auth_database.is_empty()
-        || input.auth_database == "$external"
+        || input.auth_database.trim().is_empty()
         || input.username.contains('\0')
         || input.auth_database.contains('\0')
     {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "Provide a recipient, a SCRAM MongoDB user and authentication database, and a future expiry".into()));
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Provide a recipient, a database account and database, and a future expiry".into(),
+        ));
     }
-    let _guard = state.provider.mcp.changes.write().await;
-    if state.store.config(&input.instance_id).await?.engine != DatabaseEngine::Mongodb {
-        return Err("Select a saved MongoDB instance".to_owned().into());
+    let _guard = state.mcp.changes.write().await;
+    let cfg = state.store.config(&input.instance_id).await?;
+    let engine = match cfg.engine {
+        DatabaseEngine::Mongodb => "mongodb",
+        DatabaseEngine::Clickhouse => "clickhouse",
+        DatabaseEngine::Postgresql => "postgresql",
+    };
+    if engine == "mongodb" && input.auth_database == "$external" {
+        return Err("Select a SCRAM account".to_owned().into());
     }
     let binding = Binding::new(&input.instance_id, &input.auth_database, &input.username);
     let supplied = input
@@ -377,15 +390,20 @@ async fn issue_token(
     let password = supplied.as_deref().or(stored.as_deref()).ok_or_else(|| {
         ApiError(
             StatusCode::CONFLICT,
-            "Enter this MongoDB user's current password to enroll it".into(),
+            "Enter this database user's current password to enroll it".into(),
         )
     })?;
-    binding.connect(&state, password).await?;
+    if engine == "mongodb" {
+        binding.connect(&state, password).await?;
+    } else {
+        sql::run(cfg, &binding, password, "connect", &Default::default()).await?;
+    }
     if supplied.is_some() {
         binding.save(&state.store, password).await?;
-        state.provider.mcp.pools.lock().await.remove(&binding);
+        state.mcp.pools.lock().await.remove(&binding);
     }
     let token = Token {
+        engine: engine.into(),
         id: Uuid::new_v4().to_string(),
         recipient,
         instance_id: binding.instance_id,
@@ -396,9 +414,9 @@ async fn issue_token(
         revoked_at: None,
     };
     let secret = format!("{TOKEN_PREFIX}{}", random_token());
-    sqlx::query("INSERT INTO mcp_tokens(id, token_hash, recipient, instance_id, auth_database, username, created_at, expires_at) VALUES(?,?,?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO mcp_tokens(id, token_hash, recipient, instance_id, auth_database, username, created_at, expires_at,engine) VALUES(?,?,?,?,?,?,?,?,?)")
         .bind(&token.id).bind(hash(&secret)).bind(&token.recipient).bind(&token.instance_id)
-        .bind(&token.auth_database).bind(&token.username).bind(token.created_at).bind(token.expires_at)
+        .bind(&token.auth_database).bind(&token.username).bind(token.created_at).bind(token.expires_at).bind(engine)
         .execute(&state.store.pool).await.map_err(storage)?;
     audit(&state, &token, "issue", "ok").await;
     Ok((StatusCode::CREATED, Json(IssuedToken { token, secret })))
@@ -425,13 +443,12 @@ async fn revoke_token(
             .await
             .map_err(storage)?;
     state
-        .provider
         .mcp
         .exports
         .lock()
         .await
         .retain(|_, export| export.token_id != id);
-    state.provider.mcp.disconnected.lock().await.remove(&id);
+    state.mcp.disconnected.lock().await.remove(&id);
     if changed.rows_affected() != 0 {
         audit(&state, &token, "revoke", "ok").await;
     }
@@ -469,4 +486,36 @@ fn now() -> i64 {
 
 fn storage(_: sqlx::Error) -> String {
     "MCP storage is unavailable".into()
+}
+
+pub(crate) async fn account_changed(
+    state: &AppState,
+    id: &str,
+    user: &str,
+    password: Option<&str>,
+) -> Result<(), String> {
+    if let Some(p) = password {
+        let databases: Vec<String> = sqlx::query_scalar(
+            "SELECT auth_database FROM mcp_credentials WHERE instance_id=? AND username=?",
+        )
+        .bind(id)
+        .bind(user)
+        .fetch_all(&state.store.pool)
+        .await
+        .map_err(storage)?;
+        for db in databases {
+            Binding::new(id, &db, user).save(&state.store, p).await?;
+        }
+    } else {
+        let mut tx = state.store.pool.begin().await.map_err(storage)?;
+        sqlx::query("UPDATE mcp_tokens SET revoked_at=? WHERE instance_id=? AND username=? AND revoked_at IS NULL").bind(now()).bind(id).bind(user).execute(&mut *tx).await.map_err(storage)?;
+        sqlx::query("DELETE FROM mcp_credentials WHERE instance_id=? AND username=?")
+            .bind(id)
+            .bind(user)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage)?;
+        tx.commit().await.map_err(storage)?;
+    }
+    Ok(())
 }

@@ -268,6 +268,7 @@ async fn update_user(
     check(&s, &id).await?;
     let lock = s.clickhouse.mutation_lock(&id).await;
     let _guard = lock.lock().await;
+    let _mcp = s.mcp.changes.write().await;
     let result = async {
         s.clickhouse
             .target(
@@ -296,6 +297,11 @@ async fn update_user(
         Ok(())
     }
     .await;
+    if result.is_ok() {
+        if let Some(p) = input.password.as_deref().filter(|p| !p.is_empty()) {
+            crate::mcp::account_changed(&s, &id, &input.name, Some(p)).await?;
+        }
+    }
     finish(&s, &id, "clickhouse.user.password", result).await
 }
 #[utoipa::path(delete,path="/api/v1/connections/{id}/clickhouse/users",operation_id="clickhouse_delete_user",request_body=RoleChange,responses((status=200,body=MutationResult)))]
@@ -344,6 +350,7 @@ async fn remove(
     check(&s, &id).await?;
     let lock = s.clickhouse.mutation_lock(&id).await;
     let _guard = lock.lock().await;
+    let _mcp = s.mcp.changes.write().await;
     let result = async {
         s.clickhouse
             .target(
@@ -373,6 +380,9 @@ async fn remove(
             .await
     }
     .await;
+    if result.is_ok() && kind == TargetKind::User {
+        crate::mcp::account_changed(&s, &id, &input.name, None).await?;
+    }
     finish(
         &s,
         &id,
