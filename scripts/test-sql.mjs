@@ -43,7 +43,7 @@ async function api(path, method = "GET", body, status = 200) {
   assert.equal(
     result.status,
     status,
-    path + " " + (value.message ?? result.status),
+    path + " " + (value?.message ?? result.status),
   );
   if (path.startsWith("/auth/")) {
     cookie = result.headers.get("set-cookie").split(";")[0];
@@ -295,7 +295,25 @@ async function test(engine) {
   await rpc(reader, "tools/list", {}, 401);
   await api("/mcp/tokens/" + writer.token.id + "/revoke", "POST", {}, 204);
   await rpc(token, "tools/list", {}, 401);
-  if(pg){let sample;for(let i=0;i<20&&!sample?.rates?.locks;i++){sample=await api(path+"/metrics/latest");if(!sample?.rates?.locks)await delay(500)}assert(sample?.rates?.locks>0,JSON.stringify(sample));assert((await api(path+"/metrics")).some(row=>row.rates?.locks>0&&row.rates.deadlocks!==null));}
+  if (pg) {
+    let sample;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      sample = await api(path + "/metrics/latest");
+      if (sample?.rates?.locks > 0) break;
+      await delay(500);
+    }
+    assert(
+      sample?.rates?.locks > 0,
+      `Expected a PostgreSQL lock sample, received ${JSON.stringify(sample)}`,
+    );
+    const history = await api(path + "/metrics");
+    assert(
+      history.some(
+        (row) => row.rates?.locks > 0 && typeof row.rates.deadlocks === "number",
+      ),
+      "Expected PostgreSQL lock and deadlock metrics in the historical samples",
+    );
+  }
   console.log(engine + " administration and MCP passed");
 }
 try {
