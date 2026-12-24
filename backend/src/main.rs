@@ -12,6 +12,8 @@ mod database_copy;
 mod integration;
 mod mcp;
 mod model;
+mod postgres;
+mod postgres_api;
 mod provider;
 mod ssh;
 mod store;
@@ -23,6 +25,8 @@ use tokio::sync::Mutex;
 #[derive(Clone)]
 pub struct AppState {
     pub store: Store,
+    pub(crate) mcp: Arc<mcp::Runtime>,
+    pub postgres: Arc<postgres::Provider>,
     pub provider: Arc<MongoProvider>,
     pub clickhouse: Arc<clickhouse::ClickHouseProvider>,
     pub login_attempts: Arc<Mutex<HashMap<String, (std::time::Instant, u32)>>>,
@@ -70,6 +74,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState {
         store,
         provider,
+        mcp: Default::default(),
+        postgres: Default::default(),
         clickhouse: Default::default(),
         login_attempts: Default::default(),
         secure_cookie: origin.starts_with("https://"),

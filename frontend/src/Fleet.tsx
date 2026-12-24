@@ -1,22 +1,18 @@
+import { engines, EngineMark } from "./Engines";
 import { useState } from "react";
-import {
-  ArrowUpRight,
-  ChartNoAxesColumn,
-  Database,
-  Plus,
-  Search,
-  Server,
-} from "lucide-react";
+import { ArrowUpRight, Plus, Search, Server } from "lucide-react";
 import type { Connection } from "./api";
 import { Button } from "./components/ui/button";
 import { SelectControl } from "./components/ui/select";
 
 export function engineLabel(connection: Connection) {
-  return connection.config.engine === "clickhouse" ? "ClickHouse" : "MongoDB";
+  return engines[connection.config.engine ?? "mongodb"].name;
 }
 
 export function endpointLabel(connection: Connection) {
   const config = connection.config;
+  if (config.postgresql)
+    return `${config.postgresql.host}:${config.postgresql.port}`;
   return config.engine === "clickhouse"
     ? config.clickhouse?.endpoint
     : config.mode === "uri"
@@ -33,11 +29,7 @@ export function health(connection: Connection) {
 }
 
 export function EngineIcon({ connection }: { connection: Connection }) {
-  const Icon =
-    connection.config.engine === "clickhouse" ? ChartNoAxesColumn : Database;
-  return (
-    <Icon size={16} data-engine={engineLabel(connection)} aria-hidden="true" />
-  );
+  return <EngineMark engine={connection.config.engine} />;
 }
 
 export function StatusDot({ connection }: { connection: Connection }) {
@@ -106,7 +98,10 @@ export function Fleet({
       <div className="page-heading fleet-heading">
         <div>
           <h1 id="fleet-title">Database instances</h1>
-          <p>Monitor and manage your MongoDB and ClickHouse instances.</p>
+          <p>
+            Monitor and manage your MongoDB, ClickHouse and PostgreSQL
+            instances.
+          </p>
         </div>
         <Button onClick={onAdd}>
           <Plus size={16} /> Add instance
@@ -175,6 +170,7 @@ export function Fleet({
                 { value: "all", label: "All engines" },
                 { value: "MongoDB", label: "MongoDB" },
                 { value: "ClickHouse", label: "ClickHouse" },
+                { value: "PostgreSQL", label: "PostgreSQL" },
               ]}
             />
             <SelectControl
@@ -209,7 +205,7 @@ export function Fleet({
             <p>
               {connections.length
                 ? "Try a different search or filter."
-                : "Add a MongoDB or ClickHouse connection to get started."}
+                : "Add a MongoDB, ClickHouse or PostgreSQL connection to get started."}
             </p>
             {connections.length > 0 && (
               <Button

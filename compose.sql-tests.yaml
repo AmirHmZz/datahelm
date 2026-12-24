@@ -1,0 +1,38 @@
+services:
+  pg:
+    image: postgres:${PG_VERSION:-16}-alpine
+    environment:
+      POSTGRES_PASSWORD: datahelm-test-only
+    command: ["postgres","-c","shared_preload_libraries=pg_stat_statements"]
+    ports: ["127.0.0.1:28432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 2s
+      retries: 45
+  ch:
+    image: clickhouse/clickhouse-server:26.8
+    environment:
+      CLICKHOUSE_USER: operator
+      CLICKHOUSE_PASSWORD: datahelm-test-only
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports: ["127.0.0.1:28124:8123"]
+    healthcheck:
+      test: ["CMD","clickhouse-client","--user","operator","--password","datahelm-test-only","--query","SELECT 1"]
+      interval: 3s
+      retries: 45
+  ssh:
+    profiles: [transport]
+    image: datahelm-sql-ssh:fixture
+    build: tests/ssh
+    ports: ["127.0.0.1:28223:22"]
+  app:
+    profiles: [container]
+    image: datahelm:phase1
+    environment:
+      DATAHELM_ADMIN_PASSWORD: sql-fixture-admin-password
+      DATAHELM_ORIGIN: http://127.0.0.1:18084
+    ports: ["127.0.0.1:18084:8080"]
+    volumes: ["data:/data","keys:/var/lib/datahelm/secrets"]
+volumes:
+  data:
+  keys:

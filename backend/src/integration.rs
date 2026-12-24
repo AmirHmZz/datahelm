@@ -67,6 +67,8 @@ async fn mongo_administration_end_to_end() {
                 std::env::var("DATAHELM_RUNTIME_DIR")
                     .unwrap_or_else(|_| "/dev/shm/datahelm".into()),
             )),
+            mcp: Default::default(),
+            postgres: Default::default(),
             clickhouse: Default::default(),
             login_attempts: Default::default(),
             secure_cookie: false,

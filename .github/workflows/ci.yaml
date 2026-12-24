@@ -102,6 +102,11 @@ jobs:
       - name: Test ClickHouse 26.8 administration and browser workflows
         run: bun scripts/test-clickhouse.mjs --skip-build --browser
 
+      - name: Test PostgreSQL and multi-engine SQL MCP
+        run: |
+          PG_VERSION=16 bun scripts/test-sql.mjs --browser
+          PG_VERSION=17 bun scripts/test-sql.mjs
+
       - name: Export tested image
         if: github.event_name == 'push' && github.repository == 'AmirHmZz/datahelm'
         run: docker save datahelm:phase1 -o "${{ runner.temp }}/datahelm-image.tar"

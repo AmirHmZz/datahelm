@@ -21,6 +21,8 @@ async fn app() -> (AppState, Router, String, String) {
         provider: Arc::new(MongoProvider::new(
             std::env::var("DATAHELM_RUNTIME_DIR").unwrap_or_else(|_| "/dev/shm/datahelm".into()),
         )),
+        mcp: Default::default(),
+        postgres: Default::default(),
         clickhouse: Default::default(),
         login_attempts: Default::default(),
         secure_cookie: false,
@@ -76,7 +78,7 @@ async fn rpc(app: &Router, token: &str, method: &str, params: Value) -> (StatusC
 async fn fake_token(store: &Store, expires: i64, revoked: Option<i64>) -> String {
     let secret = format!("{TOKEN_PREFIX}{}", random_token());
     sqlx::query(
-        "INSERT INTO mcp_tokens VALUES(?,?, 'test','instance','admin','database_user',?,?,?)",
+        "INSERT INTO mcp_tokens VALUES(?,?, 'test','instance','admin','database_user',?,?,?,'mongodb')",
     )
     .bind(Uuid::new_v4().to_string())
     .bind(hash(&secret))
@@ -168,7 +170,7 @@ async fn protocol_requires_active_token_and_scopes_connection_handles_and_export
     .await;
     assert_eq!(blocked["result"]["isError"], true);
     let owner = authenticate(&state.store, &alice).await.unwrap().unwrap();
-    state.provider.mcp.exports.lock().await.insert(
+    state.mcp.exports.lock().await.insert(
         "fixture-export".into(),
         Export {
             token_id: owner.id,

@@ -7,6 +7,7 @@ pub enum DatabaseEngine {
     #[default]
     Mongodb,
     Clickhouse,
+    Postgresql,
 }
 
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
@@ -84,6 +85,8 @@ pub struct ConnectionConfig {
     pub engine: DatabaseEngine,
     #[serde(default)]
     pub clickhouse: Option<ClickHouseConfig>,
+    #[serde(default)]
+    pub postgresql: Option<crate::postgres::PostgreSqlConfig>,
     pub name: String,
     #[serde(default = "mode")]
     pub mode: String,
@@ -122,6 +125,9 @@ impl ConnectionConfig {
             c.hosts = "[invalid host form]".into();
         }
         c.password = None;
+        if let Some(pg) = &mut c.postgresql {
+            pg.password = None;
+        }
         if let Some(ch) = &mut c.clickhouse {
             ch.password = None;
             if ch.validate().is_err() {
@@ -139,6 +145,11 @@ impl ConnectionConfig {
     // None means preserve; an explicit empty string means clear.
     pub fn preserve(&mut self, old: &Self) {
         if self.engine == old.engine {
+            if let (Some(pg), Some(prev)) = (&mut self.postgresql, &old.postgresql) {
+                if pg.password.is_none() {
+                    pg.password = prev.password.clone();
+                }
+            }
             if let (Some(ch), Some(previous)) = (&mut self.clickhouse, &old.clickhouse) {
                 if ch.password.is_none() {
                     ch.password = previous.password.clone();
@@ -165,7 +176,22 @@ impl ConnectionConfig {
         if self.name.trim().is_empty() || self.name.len() > 120 {
             return Err("A connection name of 1–120 characters is required".into());
         }
-        if self.engine == DatabaseEngine::Clickhouse {
+        if (self.postgresql.is_some() && self.engine != DatabaseEngine::Postgresql)
+            || (self.clickhouse.is_some() && self.engine != DatabaseEngine::Clickhouse)
+        {
+            return Err("Settings must match the selected engine".into());
+        }
+        if self.engine == DatabaseEngine::Postgresql {
+            self.postgresql
+                .as_ref()
+                .ok_or("Missing PostgreSQL settings")?
+                .validate()?;
+            if self.tls.allow_invalid_certificates
+                || self.tls.client_pem.as_ref().is_some_and(|s| !s.is_empty())
+            {
+                return Err("Use verified TLS and password authentication for PostgreSQL".into());
+            }
+        } else if self.engine == DatabaseEngine::Clickhouse {
             self.clickhouse
                 .as_ref()
                 .ok_or("ClickHouse configuration is required")?

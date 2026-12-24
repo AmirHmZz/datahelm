@@ -77,12 +77,13 @@ use utoipa::OpenApi;
         ClickHouseConfig,
         crate::clickhouse_model::ClickHouseMetric
     )),
-    info(title = "DataHelm API", version = "0.3.0")
+    info(title = "DataHelm API")
 )]
 struct ApiDoc;
 pub fn openapi() -> utoipa::openapi::OpenApi {
     let mut api = ApiDoc::openapi();
     api.merge(crate::clickhouse_api::openapi());
+    api.merge(crate::postgres_api::openapi());
     api.merge(crate::database_copy::CopyApi::openapi());
     api.merge(crate::mcp::McpApi::openapi());
     api
@@ -91,6 +92,7 @@ pub fn router(state: AppState) -> Router {
     let protected = Router::new()
         .merge(crate::database_copy::router())
         .merge(crate::clickhouse_api::router())
+        .merge(crate::postgres_api::router())
         .merge(crate::mcp::admin_router())
         .route("/auth/session", get(session))
         .route("/auth/logout", post(logout))
@@ -265,7 +267,7 @@ async fn update_connection(
     crate::database_copy::ensure_connection_idle(&s.store, &id).await?;
     let lock = s.clickhouse.mutation_lock(&id).await;
     let _guard = lock.lock().await;
-    let _mcp_guard = s.provider.mcp.changes.write().await;
+    let _mcp_guard = s.mcp.changes.write().await;
     let old = s.store.config(&id).await?;
     if old.engine != c.engine {
         return Err(
@@ -276,7 +278,7 @@ async fn update_connection(
     }
     c.preserve(&old);
     c.validate()?;
-    if old.engine == DatabaseEngine::Mongodb && crate::mcp::target_changed(&old, &c) {
+    if crate::mcp::target_changed(&old, &c) {
         let mut tx = s
             .store
             .pool
@@ -294,6 +296,7 @@ async fn update_connection(
     crate::mcp::invalidate_instance(&s, &id).await;
     s.provider.invalidate(&id).await;
     s.clickhouse.invalidate(&id).await;
+    s.postgres.invalidate(&id).await;
     s.store.audit("connection.update", &id, "ok").await;
     Ok(Json(json!({"id":id})))
 }
@@ -306,7 +309,7 @@ async fn delete_connection(
     crate::database_copy::ensure_connection_idle(&s.store, &id).await?;
     let lock = s.clickhouse.mutation_lock(&id).await;
     let _guard = lock.lock().await;
-    let _mcp_guard = s.provider.mcp.changes.write().await;
+    let _mcp_guard = s.mcp.changes.write().await;
     s.store.config(&id).await?;
     let mut tx = s
         .store
@@ -331,6 +334,7 @@ async fn delete_connection(
     s.provider.invalidate(&id).await;
     crate::mcp::invalidate_instance(&s, &id).await;
     s.clickhouse.invalidate(&id).await;
+    s.postgres.invalidate(&id).await;
     s.store.audit("connection.delete", &id, "ok").await;
     Ok(Json(json!({"ok":true})))
 }
@@ -349,7 +353,9 @@ async fn test_connection(
         input.config.preserve(&old);
     }
     let start = std::time::Instant::now();
-    let result = if input.config.engine == DatabaseEngine::Clickhouse {
+    let result = if input.config.engine == DatabaseEngine::Postgresql {
+        crate::postgres::test(&input.config).await
+    } else if input.config.engine == DatabaseEngine::Clickhouse {
         s.clickhouse.test(&input.config).await
     } else {
         s.provider.test(&input.config).await
@@ -373,7 +379,11 @@ async fn ssh_fingerprint(Json(input): Json<TestRequest>) -> ApiResult<Json<Value
 }
 #[utoipa::path(get,path="/api/v1/connections/{id}/capabilities",responses((status=200,body=Value)))]
 async fn capabilities(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    if s.store.config(&id).await?.engine == DatabaseEngine::Clickhouse {
+    let engine = s.store.config(&id).await?.engine;
+    if engine == DatabaseEngine::Postgresql {
+        return Ok(Json(s.postgres.capabilities(&s.store, &id).await?));
+    }
+    if engine == DatabaseEngine::Clickhouse {
         return Ok(Json(
             serde_json::to_value(s.clickhouse.capabilities(&s.store, &id).await?)
                 .map_err(|_| "Cannot encode capabilities".to_string())?,
@@ -482,7 +492,7 @@ async fn metrics(
     } else {
         900000
     };
-    let rows=sqlx::query("SELECT timestamp/? AS bucket,json_extract(payload,'$.source') AS source,MIN(timestamp) AS timestamp,AVG(json_extract(payload,'$.connections')) AS connections,AVG(json_extract(payload,'$.memory_bytes')) AS memory,AVG(json_extract(payload,'$.virtual_memory_bytes')) AS virtual_memory,MAX(json_extract(payload,'$.replication_lag_seconds')) AS lag,AVG(json_extract(payload,'$.ops_per_second')) AS ops,MAX(json_extract(payload,'$.error')) AS error,AVG(json_extract(payload,'$.clickhouse.active_queries')) AS ch_active,AVG(json_extract(payload,'$.clickhouse.queries_per_second')) AS ch_query,AVG(json_extract(payload,'$.clickhouse.read_bytes_per_second')) AS ch_read,AVG(json_extract(payload,'$.clickhouse.written_bytes_per_second')) AS ch_write FROM metrics WHERE connection_id=? AND timestamp BETWEEN ? AND ? GROUP BY bucket,source ORDER BY timestamp LIMIT 2500").bind(bucket).bind(&id).bind(from).bind(to).fetch_all(&s.store.pool).await.map_err(|_|"Cannot load metrics".to_string())?;
+    let rows=sqlx::query("SELECT timestamp/? AS bucket,json_extract(payload,'$.source') AS source,MIN(timestamp) AS timestamp,AVG(json_extract(payload,'$.connections')) AS connections,AVG(json_extract(payload,'$.memory_bytes')) AS memory,AVG(json_extract(payload,'$.virtual_memory_bytes')) AS virtual_memory,CAST(MAX(json_extract(payload,'$.replication_lag_seconds')) AS REAL) AS lag,AVG(json_extract(payload,'$.ops_per_second')) AS ops,MAX(json_extract(payload,'$.error')) AS error,AVG(json_extract(payload,'$.clickhouse.active_queries')) AS ch_active,AVG(json_extract(payload,'$.clickhouse.queries_per_second')) AS ch_query,AVG(json_extract(payload,'$.clickhouse.read_bytes_per_second')) AS ch_read,AVG(json_extract(payload,'$.clickhouse.written_bytes_per_second')) AS ch_write,AVG(json_extract(payload,'$.rates.cache_hit')) AS pg_cache,CAST(MAX(json_extract(payload,'$.rates.deadlocks')) AS REAL) AS pg_dead,AVG(json_extract(payload,'$.rates.locks')) AS pg_locks FROM metrics WHERE connection_id=? AND timestamp BETWEEN ? AND ? GROUP BY bucket,source ORDER BY timestamp LIMIT 2500").bind(bucket).bind(&id).bind(from).bind(to).fetch_all(&s.store.pool).await.map_err(|_|"Cannot load metrics".to_string())?;
     let output = rows
         .into_iter()
         .map(|r| {
@@ -517,9 +527,17 @@ async fn metrics(
                 },
                 replication_lag_seconds: if error.is_none() { r.get("lag") } else { None },
                 ops_per_second: if error.is_none() { r.get("ops") } else { None },
+                rates: if config.engine == DatabaseEngine::Postgresql && error.is_none() {
+                    json!({
+                     "cache_hit":r.get::<Option<f64>,_>("pg_cache"),
+                     "deadlocks":r.get::<Option<f64>,_>("pg_dead"),
+                     "locks":r.get::<Option<f64>,_>("pg_locks")
+                    })
+                } else {
+                    json!({})
+                },
                 error,
                 opcounters: json!({}),
-                rates: json!({}),
             }
         })
         .collect();
@@ -616,7 +634,7 @@ async fn mutate_mongo_user(
         input.password.clone().map(zeroize::Zeroizing::new)
     };
     let (db, cmd) = user_command(input, create)?;
-    let _guard = s.provider.mcp.changes.write().await;
+    let _guard = s.mcp.changes.write().await;
     if password.is_some() && !create {
         binding.forget(s).await?;
     }
@@ -642,7 +660,7 @@ async fn delete_user(
     Path(id): Path<String>,
     Json(input): Json<Identity>,
 ) -> ApiResult<Json<Value>> {
-    let _guard = s.provider.mcp.changes.write().await;
+    let _guard = s.mcp.changes.write().await;
     let binding = crate::mcp::Binding::new(&id, &input.db, &input.name);
     // Disable use of the credential while the operation's outcome might be ambiguous.
     binding.forget(&s).await?;
@@ -869,6 +887,8 @@ mod tests {
         AppState {
             store,
             provider: Arc::new(MongoProvider::new("unused".into())),
+            mcp: Default::default(),
+            postgres: Default::default(),
             clickhouse: Default::default(),
             login_attempts: Default::default(),
             secure_cookie: false,
