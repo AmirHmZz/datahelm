@@ -128,6 +128,15 @@ test("PostgreSQL onboarding and database management", async ({ page }) => {
   for (const width of [1500, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await page.getByRole("button", { name: "Overview", exact: true }).click();
+    const overview = page.getByRole("region", { name: "Database overview" });
+    await expect(overview.getByText("postgres", { exact: true })).toBeVisible();
+    await expect(
+      overview.getByText("Database size", { exact: true }),
+    ).toBeVisible();
+    await expect(overview.getByText("primary", { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole("complementary", { name: "Latest sample" }),
+    ).toBeVisible();
     await expect(switchDatabase).toBeInViewport();
     await switchDatabase.click();
     await expectInline(

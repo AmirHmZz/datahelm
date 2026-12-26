@@ -22,12 +22,16 @@ export default function MetricChart({
   label = field.replaceAll("_", " "),
   color = "var(--primary)",
   format = formatNumber,
+  formatTime = (value) => time.format(value),
+  showPoints = false,
 }: {
   data: { timestamp: number }[];
   field: string;
   label?: string;
   color?: string;
   format?: (value: unknown) => string;
+  formatTime?: (timestamp: number) => string;
+  showPoints?: boolean;
 }) {
   const fill = useId();
   return (
@@ -46,7 +50,7 @@ export default function MetricChart({
         />
         <XAxis
           dataKey="timestamp"
-          tickFormatter={(value) => time.format(value)}
+          tickFormatter={formatTime}
           tick={tick}
           axisLine={false}
           tickLine={false}
@@ -80,6 +84,7 @@ export default function MetricChart({
           stroke={color}
           strokeWidth={2}
           fill={`url(#${fill})`}
+          dot={showPoints && { r: 3, fill: color, strokeWidth: 0 }}
           connectNulls={false}
           isAnimationActive={false}
         />

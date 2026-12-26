@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Database, Search } from "lucide-react";
+import { Activity, ChevronDown, Database, Search } from "lucide-react";
 import { api, connectionPath, type Connection, type Metric } from "./api";
 import type { components } from "./api-types";
 import { Grid, Panel, Result } from "./ClickHouseUI";
@@ -13,8 +13,9 @@ import {
 } from "./components/ui/popover";
 import { SelectControl } from "./components/ui/select";
 import { Chart } from "./components/Telemetry";
-import { formatBytes } from "./lib/utils";
-import { ErrorBox } from "./App";
+import { dateValue, formatBytes, formatNumber } from "./lib/utils";
+import { Empty, ErrorBox } from "./App";
+import { EngineMark } from "./Engines";
 import PostgresAccess from "./PostgresAccess";
 
 type View = components["schemas"]["PgView"];
@@ -131,6 +132,50 @@ export function Table({
     </Panel>
   );
 }
+const postgresMetrics = [
+  { value: "connections", label: "Connections" },
+  { value: "transactions/s", label: "Transactions/s" },
+  { value: "cache_hit", label: "Cache hit %" },
+  { value: "locks", label: "Locks" },
+  { value: "deadlocks", label: "Deadlocks" },
+];
+const postgresRanges = [
+  { value: "1800000", label: "30 min" },
+  { value: "21600000", label: "6 hr" },
+  { value: "86400000", label: "24 hr" },
+  { value: "604800000", label: "7 days" },
+];
+const historyDate = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+});
+const historyHour = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+});
+const sampleTime = new Intl.DateTimeFormat(undefined, {
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+function metricValue(sample: Metric | null | undefined, series: string) {
+  if (!sample || sample.error) return null;
+  if (series === "connections") return sample.connections;
+  if (series === "transactions/s") return sample.ops_per_second;
+  return (
+    (sample.rates as Record<string, number | null> | null)?.[series] ?? null
+  );
+}
+
+function metricLabel(series: string, value: unknown) {
+  const formatted = formatNumber(value);
+  return series === "cache_hit" && formatted !== "—"
+    ? formatted + "%"
+    : formatted;
+}
+
 function Overview({
   scope,
   monitoring,
@@ -138,72 +183,181 @@ function Overview({
   scope: Scope;
   monitoring: boolean;
 }) {
-  const [range, setRange] = useState("1800000"),
-    [series, setSeries] = useState("connections");
+  const [range, setRange] = useState(postgresRanges[0].value);
+  const [series, setSeries] = useState(postgresMetrics[0].value);
+  const status = useRows(scope, "status");
+  const latest = useQuery({
+    queryKey: ["postgresql", scope.id, "latest"],
+    queryFn: () =>
+      api<Metric | null>(connectionPath(scope.id, "metrics/latest")),
+    retry: false,
+    refetchInterval: monitoring ? 5000 : false,
+  });
   const metrics = useQuery({
     queryKey: ["postgresql", scope.id, "metrics", range],
-    queryFn: () =>
-      api<Metric[]>(
+    queryFn: () => {
+      const now = Date.now();
+      return api<Metric[]>(
         connectionPath(
           scope.id,
-          `metrics?from=${Date.now() - Number(range)}&to=${Date.now()}`,
+          `metrics?from=${now - Number(range)}&to=${now}`,
         ),
-      ),
-    refetchInterval: 5000,
+      );
+    },
+    retry: false,
+    refetchInterval: monitoring ? 5000 : false,
   });
-  const data =
-    metrics.data?.map((m) => ({
-      timestamp: m.timestamp,
-      value: m.error
-        ? null
-        : series === "connections"
-          ? m.connections
-          : series === "transactions/s"
-            ? m.ops_per_second
-            : ((m.rates as Record<string, number | null>)?.[series] ?? null),
-    })) ?? [];
+  const database = status.data?.[0];
+  const data = (metrics.data ?? []).map((sample) => ({
+    timestamp: sample.timestamp,
+    value: metricValue(sample, series),
+  }));
+  const points = data.filter((sample) => sample.value != null).length;
+  const sample = latest.data;
+  const stale = sample && Date.now() - sample.timestamp > 30000;
+  const topology = database?.topology;
+  const axisTime =
+    range === "604800000"
+      ? historyDate
+      : range === "86400000"
+        ? historyHour
+        : undefined;
   return (
-    <>
-      <Table scope={scope} view="status" title="Database overview" />
-      <Panel
-        title="Cluster metrics"
-        action={
+    <div className="pg-overview">
+      <section
+        className="card pg-overview-database"
+        aria-labelledby="pg-overview-title"
+      >
+        <div className="pg-overview-identity">
+          <div className="pg-overview-mark">
+            <EngineMark engine="postgresql" size={27} />
+          </div>
+          <div className="min-w-0">
+            <h2 id="pg-overview-title">Database overview</h2>
+            <p className="pg-overview-name">
+              {database?.database ?? scope.database}
+            </p>
+          </div>
+          {topology && <span className="pg-overview-topology">{topology}</span>}
+        </div>
+        <ErrorBox error={status.error} />
+        <dl className="pg-overview-facts" aria-busy={status.isPending}>
+          <div>
+            <dt>Database size</dt>
+            <dd>{formatBytes(database?.bytes)}</dd>
+          </div>
+          <div>
+            <dt>Server version</dt>
+            <dd>{database?.server_version ?? "—"}</dd>
+          </div>
+          <div>
+            <dt>Server uptime</dt>
+            <dd>{cell("uptime_seconds", database?.uptime_seconds)}</dd>
+          </div>
+          <div>
+            <dt>Max connections</dt>
+            <dd>{formatNumber(database?.max_connections)}</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section
+        className="card pg-overview-monitor"
+        aria-labelledby="pg-cluster-title"
+      >
+        <div className="card-heading">
+          <h2 className="card-title" id="pg-cluster-title">
+            <Activity size={17} aria-hidden="true" /> Cluster metrics
+          </h2>
           <div className="history-controls pg-metric-controls">
             <SelectControl
               label="Metric"
               value={series}
               onValueChange={setSeries}
-              options={[
-                { value: "connections", label: "Connections" },
-                { value: "transactions/s", label: "Transactions/s" },
-                { value: "cache_hit", label: "Cache hit %" },
-                { value: "locks", label: "Locks" },
-                { value: "deadlocks", label: "Deadlocks" },
-              ]}
+              options={postgresMetrics}
             />
             <SelectControl
               label="Time range"
               value={range}
               onValueChange={setRange}
-              options={[
-                { value: "1800000", label: "30 min" },
-                { value: "21600000", label: "6 hr" },
-                { value: "86400000", label: "24 hr" },
-                { value: "604800000", label: "7 days" },
-              ]}
+              options={postgresRanges}
             />
           </div>
-        }
-      >
-        <ErrorBox error={metrics.error} />
-        {!monitoring && <p className="notice">Monitoring is disabled.</p>}
-        {data.length ? (
-          <Chart data={data} field="value" label={series} />
-        ) : (
-          <p className="notice">No samples in this time range.</p>
+        </div>
+        {!monitoring && (
+          <p className="notice">
+            Monitoring is disabled. New samples are paused.
+          </p>
         )}
-      </Panel>
-    </>
+        <div className="pg-overview-monitor-grid">
+          <div className="pg-overview-chart" aria-busy={metrics.isPending}>
+            <ErrorBox error={metrics.error} />
+            {points > 0 ? (
+              <Chart
+                data={data}
+                field="value"
+                label={
+                  postgresMetrics.find((metric) => metric.value === series)
+                    ?.label
+                }
+                color="var(--pg-metric)"
+                format={(value) => metricLabel(series, value)}
+                formatTime={axisTime?.format}
+                showPoints={points <= 6}
+              />
+            ) : metrics.isPending ? (
+              <div
+                className="skeleton pg-overview-chart-loading"
+                role="status"
+                aria-label="Loading cluster history"
+              />
+            ) : (
+              !metrics.error && (
+                <Empty
+                  title="No samples in this time range"
+                  description="Choose another metric or time range to see available history."
+                />
+              )
+            )}
+          </div>
+          <aside
+            className="pg-overview-latest"
+            aria-labelledby="pg-latest-title"
+            aria-busy={latest.isPending}
+          >
+            <h3 id="pg-latest-title">Latest sample</h3>
+            <ErrorBox error={latest.error || sample?.error} />
+            {!latest.error && !sample?.error && (
+              <p className="pg-overview-sample-time">
+                {sample ? (
+                  <>
+                    <time
+                      dateTime={new Date(sample.timestamp).toISOString()}
+                      title={dateValue(sample.timestamp)}
+                    >
+                      {sampleTime.format(sample.timestamp)}
+                    </time>
+                    {stale && " · Stale"}
+                  </>
+                ) : latest.isPending ? (
+                  "Loading…"
+                ) : (
+                  "No sample recorded"
+                )}
+              </p>
+            )}
+            <dl className="pg-overview-readings">
+              {postgresMetrics.map(({ value, label }) => (
+                <div key={value}>
+                  <dt>{label}</dt>
+                  <dd>{metricLabel(value, metricValue(sample, value))}</dd>
+                </div>
+              ))}
+            </dl>
+          </aside>
+        </div>
+      </section>
+    </div>
   );
 }
 type DatabaseChange = Extract<
