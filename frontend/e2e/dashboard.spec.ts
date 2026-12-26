@@ -96,9 +96,9 @@ test("sign in, save a connection, inspect all pages, preserve secrets, and confi
   await expect(
     page.getByRole("heading", { name: "Browser validation", exact: true }),
   ).toBeVisible();
-  await expect(page.locator(".page-heading p")).toContainText("Connected", {
-    timeout: 20000,
-  });
+  await expect(
+    page.locator(".instance-heading").getByText("Connected", { exact: true }),
+  ).toBeVisible({ timeout: 20000 });
   for (const label of [
     "Databases",
     "Users & roles",
