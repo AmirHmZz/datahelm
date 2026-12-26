@@ -8,13 +8,14 @@ These assets come from the original generated **03 — Cluster Helm** board in `
 | `datahelm-dark.svg`, `datahelm-light.svg` | Matching vector versions, including the original letterforms and dot as outlined paths. |
 | `datahelm-monochrome.svg`                 | Complete monochrome vector logo.                                                        |
 | `logo-mark.png`, `logo-mark.svg`          | Original standalone helm emblem, in PNG and vector form.                                |
-| `favicon.png`, `favicon.svg`              | Original app icon from the board, in PNG and vector form.                               |
+| `favicon.svg`                             | Square browser icon with a geometrically drawn helm and transparent corners.            |
+| `favicon.png`                             | Original app icon crop from the board.                                                  |
 | `source/option-3-board.png`               | Original generated design board, preserved unchanged.                                   |
 | `archive/`                                | Earlier reconstructed and screenshot-based assets, retained for reference.              |
 
-SVGs contain vector paths without embedded raster images or font dependencies. Their contours are traced from the approved original; the flat vector fills use the project's mint, green, charcoal, and off-white palette. PNGs retain the original artwork's colors and texture.
+SVGs use the project's mint, green, charcoal, and off-white palette. The logo contours are traced from the approved original, and PNGs retain the original artwork's colors and texture.
 
-To recreate these assets from the preserved original board:
+To recreate the board crops and traced logos:
 
 ```powershell
 uv run scripts/prepare-logo-assets.py

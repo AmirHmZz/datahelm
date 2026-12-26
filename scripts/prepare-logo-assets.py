@@ -91,19 +91,7 @@ def main():
     (GRAPHICS / "logo-mark.svg").write_text(
         svg(mark, [masks(mark, "dark")[0]], "DataHelm cluster helm"), encoding="utf-8"
     )
-    icon = board.crop((1251, 741, 1432, 935))
-    icon.save(GRAPHICS / "favicon.png")
-    rgb = np.asarray(icon).astype(int)
-    tile = (rgb[:, :, 1] - rgb[:, :, 0] > 20) & (rgb[:, :, 1] - rgb[:, :, 2] > 10)
-    # Pale emblem pixels have little chroma; keep the board background out of the mask.
-    interior = np.zeros(tile.shape, dtype=bool)
-    interior[18:-18, 18:-18] = True
-    white = (rgb.min(axis=2) > 120) & (rgb.max(axis=2) - rgb.min(axis=2) < 50) & interior
-    background = tile | white
-    (GRAPHICS / "favicon.svg").write_text(
-        svg(icon, [(background, "#147d52"), (white, "#e6ebe8")], "DataHelm icon"),
-        encoding="utf-8",
-    )
+    board.crop((1251, 741, 1432, 935)).save(GRAPHICS / "favicon.png")
 
 
 if __name__ == "__main__":
