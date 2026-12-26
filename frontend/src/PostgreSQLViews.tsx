@@ -1,11 +1,16 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Search } from "lucide-react";
+import { ChevronDown, Database, Search } from "lucide-react";
 import { api, connectionPath, type Connection, type Metric } from "./api";
 import type { components } from "./api-types";
 import { Grid, Panel, Result } from "./ClickHouseUI";
 import { Button } from "./components/ui/button";
 import { Dialog } from "./components/ui/dialog";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "./components/ui/popover";
 import { SelectControl } from "./components/ui/select";
 import { Chart } from "./components/Telemetry";
 import { formatBytes } from "./lib/utils";
@@ -21,6 +26,7 @@ function useRows(
   { id, database }: Scope,
   view: View,
   filter?: Record<string, string>,
+  enabled = true,
 ) {
   const params = new URLSearchParams({
     view,
@@ -30,6 +36,7 @@ function useRows(
   return useQuery({
     queryKey: ["postgresql", id, params.toString()],
     queryFn: () => api<Row[]>(connectionPath(id, "postgresql?" + params)),
+    enabled,
     retry: false,
     refetchInterval: [
       "activity",
@@ -201,7 +208,7 @@ function Overview({
 }
 type DatabaseChange = Extract<
   Change,
-  { action: "create_database" | "drop_database" }
+  { action: "create_database" | "drop_database" | "change_database_owner" }
 >;
 
 function DatabaseList({
@@ -220,8 +227,25 @@ function DatabaseList({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const deleting = change?.action === "drop_database";
-  const valid = deleting ? input === change.name : !!input.trim();
-  const label = deleting ? "Delete database" : "Create database";
+  const changingOwner = change?.action === "change_database_owner";
+  const roles = useRows(
+    { id: scope.id, database: initialDatabase },
+    "roles",
+    undefined,
+    changingOwner,
+  );
+  const valid = changingOwner
+    ? roles.isSuccess &&
+      input !== change.owner &&
+      roles.data.some((r) => r.name === input)
+    : deleting
+      ? input === change.name
+      : !!input.trim();
+  const label = changingOwner
+    ? "Change owner"
+    : deleting
+      ? "Delete database"
+      : "Create database";
 
   function open(next: DatabaseChange) {
     setInput("");
@@ -256,6 +280,20 @@ function DatabaseList({
               >
                 {selected ? "Selected" : "Open"}
               </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={`Change owner of ${name}`}
+                onClick={() =>
+                  open({
+                    action: "change_database_owner",
+                    name,
+                    owner: String(row.owner),
+                  })
+                }
+              >
+                Change owner
+              </Button>
               {name === initialDatabase ? (
                 <span className="text-xs text-muted-foreground">
                   Initial database
@@ -278,11 +316,19 @@ function DatabaseList({
         <Dialog
           open
           onOpenChange={(value) => !value && !busy && setChange(undefined)}
-          title={deleting ? `Delete database ${change.name}?` : label}
+          title={
+            changingOwner
+              ? `Change owner of ${change.name}`
+              : deleting
+                ? `Delete database ${change.name}?`
+                : label
+          }
           description={
-            deleting
-              ? "This permanently deletes the database and all its data. Close any active connections before deleting."
-              : "Enter a name for the new PostgreSQL database."
+            changingOwner
+              ? `Current owner is ${change.owner}. Existing objects keep their owners.`
+              : deleting
+                ? "This permanently deletes the database and all its data. Close any active connections before deleting."
+                : "Enter a name for the new PostgreSQL database."
           }
         >
           <form
@@ -292,7 +338,13 @@ function DatabaseList({
               setBusy(true);
               setError("");
               try {
-                await apply(deleting ? change : { ...change, name: input });
+                await apply(
+                  changingOwner
+                    ? { ...change, owner: input }
+                    : deleting
+                      ? change
+                      : { ...change, name: input },
+                );
                 setChange(undefined);
               } catch (err) {
                 setError((err as Error).message);
@@ -301,16 +353,48 @@ function DatabaseList({
               }
             }}
           >
-            <label>
-              {deleting ? "Type the database name to confirm" : "Database name"}
-              <input
-                required
-                autoComplete="off"
-                disabled={busy}
-                value={input}
-                onChange={(event) => setInput(event.target.value)}
-              />
-            </label>
+            {changingOwner ? (
+              <>
+                <label>
+                  New owner
+                  <SelectControl
+                    label="New owner"
+                    value={input}
+                    onValueChange={setInput}
+                    disabled={busy || !roles.isSuccess}
+                    options={[
+                      {
+                        value: "",
+                        label: roles.isPending
+                          ? "Loading roles…"
+                          : "Select a role",
+                        disabled: true,
+                      },
+                      ...(roles.data ?? [])
+                        .filter((role) => role.name !== change.owner)
+                        .map((role) => ({
+                          value: String(role.name),
+                          label: String(role.name),
+                        })),
+                    ]}
+                  />
+                </label>
+                <ErrorBox error={roles.error} />
+              </>
+            ) : (
+              <label>
+                {deleting
+                  ? "Type the database name to confirm"
+                  : "Database name"}
+                <input
+                  required
+                  autoComplete="off"
+                  disabled={busy}
+                  value={input}
+                  onChange={(event) => setInput(event.target.value)}
+                />
+              </label>
+            )}
             <ErrorBox error={error} />
             <div className="form-footer">
               <Button
@@ -442,6 +526,75 @@ function Operations({ scope, apply }: { scope: Scope; apply: Apply }) {
     />
   );
 }
+export function PostgresDatabaseSwitcher({
+  scope,
+  switchDb,
+}: {
+  scope: Scope;
+  switchDb: (db: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+  const choices = useRows(scope, "databases");
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7 min-w-0 max-w-60 gap-1.5 px-2"
+          aria-label={`Switch database, current database ${scope.database}`}
+          title={scope.database}
+        >
+          <Database size={13} className="shrink-0 text-muted-foreground" />
+          <span className="truncate">{scope.database}</span>
+          <ChevronDown size={13} className="shrink-0 text-muted-foreground" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        className="pg-database-popover"
+        aria-label="Switch database"
+      >
+        <form
+          key={scope.database}
+          className="pg-database-switcher"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const database = new FormData(event.currentTarget).get("database");
+            if (typeof database === "string" && database.trim()) {
+              setOpen(false);
+              switchDb(database);
+            }
+          }}
+        >
+          <label htmlFor={`${listId}-database`} className="col-span-full">
+            Database name
+          </label>
+          <input
+            id={`${listId}-database`}
+            list={listId}
+            name="database"
+            defaultValue={scope.database}
+            onFocus={(event) => event.target.select()}
+            required
+          />
+          <datalist id={listId}>
+            {choices.data
+              ?.filter((row) => row.accessible)
+              .map((row) => (
+                <option key={String(row.name)} value={String(row.name)} />
+              ))}
+          </datalist>
+          <Button size="sm" type="submit">
+            Switch
+          </Button>
+        </form>
+        <ErrorBox error={choices.error} />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 export default function PostgreSQLViews({
   connection,
   page,
@@ -458,7 +611,6 @@ export default function PostgreSQLViews({
   const id = connection.id,
     scope = { id, database };
   const initialDatabase = connection.config.postgresql?.database ?? database;
-  const choices = useRows(scope, "databases");
   const cache = useQueryClient();
   const [failure, setFailure] = useState("");
   const apply: Apply = async (change) => {
@@ -479,7 +631,9 @@ export default function PostgreSQLViews({
           ? "Database created"
           : change.action === "drop_database"
             ? "Database deleted"
-            : "PostgreSQL change applied";
+            : change.action === "change_database_owner"
+              ? "Database owner changed"
+              : "PostgreSQL change applied";
       notify(message);
     } catch (err) {
       setFailure((err as Error).message);
@@ -488,36 +642,7 @@ export default function PostgreSQLViews({
   };
   return (
     <div className="pg-data" key={database}>
-      <form
-        className="pg-database-switcher mb-5"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const db = new FormData(event.currentTarget).get("database");
-          if (db) switchDb(String(db));
-        }}
-      >
-        <label htmlFor="pg-db">Database</label>
-        <input
-          id="pg-db"
-          aria-label="Switch database"
-          list="pg-databases"
-          name="database"
-          defaultValue={database}
-          onFocus={(e) => e.target.select()}
-          required
-        />
-        <datalist id="pg-databases">
-          {choices.data
-            ?.filter((d) => d.accessible)
-            .map((d) => (
-              <option key={String(d.name)} value={String(d.name)} />
-            ))}
-        </datalist>
-        <Button size="sm" variant="outline" type="submit">
-          Switch
-        </Button>
-      </form>
-      <ErrorBox error={failure || choices.error} />
+      <ErrorBox error={failure} />
       {page === "overview" && (
         <Overview
           scope={scope}

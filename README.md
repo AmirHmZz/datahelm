@@ -70,6 +70,7 @@ The database selector changes the database for catalog views, privileges, operat
 
 - **Overview** reports cluster counters across databases, with history retained for seven days. The current database size and server version are shown separately.
 - **Databases** creates and deletes databases using the saved login role. PostgreSQL requires `CREATEDB` or superuser privileges for creation, and ownership or superuser privileges for deletion. Disconnect active sessions before deleting. To delete the instance's initial database, first edit the instance to use another database.
+- **Change owner** transfers a database to an existing PostgreSQL role. PostgreSQL checks the saved login role's authority to transfer ownership. Tables and other existing objects retain their owners.
 - **Users & roles** manages cluster roles, memberships and direct grants. Default privileges apply to future objects created by the connected account. PostgreSQL enforces role administration, ownership and grant options.
 - **Operations** uses `pg_stat_activity`. Viewing other sessions' details can require `pg_read_all_stats`. Cancelling or terminating another user's session requires appropriate privileges such as `pg_signal_backend`. Review the target before confirming.
 - **Query statistics** reads aggregates from [pg_stat_statements](https://www.postgresql.org/docs/16/pgstatstatements.html). An administrator must load it through `shared_preload_libraries` and install the extension in each database where statistics are needed. Datahelm does not install it.

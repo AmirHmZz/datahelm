@@ -53,9 +53,17 @@ test("PostgreSQL onboarding and database management", async ({ page }) => {
   await expect(
     page.getByRole("cell", { name: "records", exact: true }),
   ).toBeVisible();
-  await page.getByLabel("Switch database").fill("other");
+  const switchDatabase = page.getByRole("button", {
+    name: /^Switch database,/,
+  });
+  const switcher = page.getByRole("dialog", { name: "Switch database" });
+  await expect(switchDatabase).toHaveText("postgres");
+  await switchDatabase.click();
+  await switcher.getByLabel("Database name").fill("other");
   await page.getByRole("button", { name: "Switch", exact: true }).click();
   await expect(page).toHaveURL(/database=other/);
+  await expect(switchDatabase).toHaveText("other");
+  await expect(switcher).toHaveCount(0);
   await expect(
     page.getByRole("cell", { name: "records", exact: true }),
   ).toHaveCount(0);
@@ -83,6 +91,22 @@ test("PostgreSQL onboarding and database management", async ({ page }) => {
   expect(catalog.ok()).toBe(true);
   await expect(row.getByRole("button", { name: "Selected" })).toBeVisible();
   await row
+    .getByRole("button", { name: `Change owner of ${database}` })
+    .click();
+  await expect(dialog.getByText(/Current owner is postgres/)).toBeVisible();
+  const transfer = dialog.getByRole("button", {
+    name: "Change owner",
+    exact: true,
+  });
+  await expect(transfer).toBeDisabled();
+  await dialog.getByRole("combobox", { name: "New owner" }).click();
+  await page.getByRole("option", { name: "team", exact: true }).click();
+  await transfer.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    row.getByRole("cell", { name: "team", exact: true }),
+  ).toBeVisible();
+  await row
     .getByRole("button", { name: `Delete database ${database}` })
     .click();
   const confirm = dialog.getByRole("button", { name: "Delete database" });
@@ -104,10 +128,14 @@ test("PostgreSQL onboarding and database management", async ({ page }) => {
   for (const width of [1500, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await page.getByRole("button", { name: "Overview", exact: true }).click();
+    await expect(switchDatabase).toBeInViewport();
+    await switchDatabase.click();
     await expectInline(
-      page.getByLabel("Switch database"),
-      page.getByRole("button", { name: "Switch", exact: true }),
+      switcher.getByLabel("Database name"),
+      switcher.getByRole("button", { name: "Switch", exact: true }),
     );
+    await page.keyboard.press("Escape");
+    await expect(switcher).toHaveCount(0);
     const metric = page.getByRole("combobox", { name: "Metric", exact: true });
     const range = page.getByRole("combobox", {
       name: "Time range",

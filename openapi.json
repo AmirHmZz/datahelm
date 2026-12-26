@@ -2988,6 +2988,28 @@
             "type": "object",
             "required": [
               "name",
+              "owner",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "change_database_owner"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "owner": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "name",
               "create",
               "login",
               "inherit",

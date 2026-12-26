@@ -964,10 +964,12 @@ tbody tr:is(:hover, :focus-within) {
   gap: 6px;
   padding-inline: 9px;
 }
+.pg-database-popover {
+  padding: 12px;
+}
 .pg-database-switcher {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  width: min(100%, 24rem);
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 .dialog {
   position: fixed;

@@ -63,6 +63,11 @@ import {
 } from "./Views";
 
 const PostgreSQLViews = lazy(() => import("./PostgreSQLViews"));
+const PostgresDatabaseSwitcher = lazy(() =>
+  import("./PostgreSQLViews").then(({ PostgresDatabaseSwitcher }) => ({
+    default: PostgresDatabaseSwitcher,
+  })),
+);
 const ClickHouseViews = lazy(() => import("./ClickHouseViews"));
 
 const pages = [
@@ -171,6 +176,10 @@ export default function App() {
     refetchInterval: 5000,
   });
   const current = connections.data?.find((c) => c.id === selected);
+  const postgresDatabase = current?.config.postgresql
+    ? new URLSearchParams(location.search).get("database") ||
+      current.config.postgresql.database
+    : "";
   const capabilities = useQuery({
     queryKey: ["capabilities", selected],
     queryFn: () => api(connectionPath(selected, "capabilities")),
@@ -543,7 +552,7 @@ export default function App() {
               <div className="page-heading instance-heading">
                 <div>
                   <h1>{current.config.name}</h1>
-                  <p className="instance-meta">
+                  <div className="instance-meta mt-[7px] text-muted-foreground">
                     <InstanceStatus connection={current} />
                     <span className="instance-engine">
                       <EngineIcon connection={current} /> {engineLabel(current)}
@@ -551,7 +560,16 @@ export default function App() {
                     <span className="mono text-xs">
                       {endpointLabel(current)}
                     </span>
-                  </p>
+                    {current.config.postgresql && (
+                      <Suspense fallback={null}>
+                        <PostgresDatabaseSwitcher
+                          key={current.id}
+                          scope={{ id: current.id, database: postgresDatabase }}
+                          switchDb={(db) => navigate(page, current.id, db)}
+                        />
+                      </Suspense>
+                    )}
+                  </div>
                 </div>
                 <div className="toolbar">
                   <div className="instance-switcher">
@@ -615,10 +633,7 @@ export default function App() {
                     <PostgreSQLViews
                       connection={current}
                       page={page}
-                      database={
-                        new URLSearchParams(location.search).get("database") ||
-                        current.config.postgresql.database
-                      }
+                      database={postgresDatabase}
                       switchDb={(db) => navigate(page, current.id, db)}
                       notify={setToast}
                     />

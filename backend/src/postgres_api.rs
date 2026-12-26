@@ -114,6 +114,10 @@ enum PgChange {
     DropDatabase {
         name: String,
     },
+    ChangeDatabaseOwner {
+        name: String,
+        owner: String,
+    },
     Role {
         name: String,
         create: bool,
@@ -164,6 +168,9 @@ impl PgChange {
                     return Err("Change the instance's initial database before deleting it".into());
                 }
                 format!("DROP DATABASE {}", ident(name)?)
+            }
+            Self::ChangeDatabaseOwner { name, owner } => {
+                format!("ALTER DATABASE {} OWNER TO {}", ident(name)?, ident(owner)?)
             }
             Self::Role {
                 name,
@@ -339,6 +346,7 @@ async fn change(
         PgChange::Signal { .. } => "postgresql.cancel",
         PgChange::CreateDatabase { .. } => "postgresql.create_database",
         PgChange::DropDatabase { .. } => "postgresql.drop_database",
+        PgChange::ChangeDatabaseOwner { .. } => "postgresql.change_database_owner",
         PgChange::Role { .. } => "postgresql.role",
         PgChange::Drop { .. } => "postgresql.drop",
         PgChange::Membership { .. } => "postgresql.membership",
@@ -346,7 +354,9 @@ async fn change(
     };
     let result: Result<(), String> = async {
         let database = match &input {
-            PgChange::CreateDatabase { .. } | PgChange::DropDatabase { .. } => {
+            PgChange::CreateDatabase { .. }
+            | PgChange::DropDatabase { .. }
+            | PgChange::ChangeDatabaseOwner { .. } => {
                 s.store
                     .config(&id)
                     .await?

@@ -930,6 +930,11 @@ export interface components {
             name: string;
         } | {
             /** @enum {string} */
+            action: "change_database_owner";
+            name: string;
+            owner: string;
+        } | {
+            /** @enum {string} */
             action: "role";
             create: boolean;
             createdb: boolean;
