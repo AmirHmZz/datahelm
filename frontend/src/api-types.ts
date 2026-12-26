@@ -922,6 +922,14 @@ export interface components {
         };
         PgChange: {
             /** @enum {string} */
+            action: "create_database";
+            name: string;
+        } | {
+            /** @enum {string} */
+            action: "drop_database";
+            name: string;
+        } | {
+            /** @enum {string} */
             action: "role";
             create: boolean;
             createdb: boolean;

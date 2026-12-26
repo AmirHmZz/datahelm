@@ -917,6 +917,58 @@ tbody tr:is(:hover, :focus-within) {
   padding: 7px 10px;
   font-size: 12px;
 }
+.pg-table-controls,
+.pg-database-switcher {
+  align-items: center;
+  gap: 8px;
+}
+.pg-table-controls {
+  display: flex;
+  margin-inline-start: auto;
+}
+.pg-table-controls > button {
+  flex-shrink: 0;
+}
+.pg-table-controls > button,
+.pg-database-switcher > button {
+  min-height: 36px;
+}
+.pg-table-filter {
+  position: relative;
+  width: clamp(7rem, 35vw, 11rem);
+  min-width: 0;
+}
+.pg-table-filter svg {
+  position: absolute;
+  inset-inline-start: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.pg-table-filter input,
+.pg-database-switcher input {
+  min-height: 36px;
+  padding: 7px 10px;
+  font-size: 12px;
+}
+.pg-table-filter input {
+  padding-inline-start: 31px;
+}
+.pg-metric-controls {
+  grid-template-columns: minmax(0, 1fr) 84px;
+  width: min(100%, 222px);
+  margin-inline-start: auto;
+}
+.pg-metric-controls .select-trigger {
+  gap: 6px;
+  padding-inline: 9px;
+}
+.pg-database-switcher {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  width: min(100%, 24rem);
+}
 .dialog {
   position: fixed;
   z-index: 50;
@@ -1633,8 +1685,6 @@ button:is(.connection-item, .tab, .database-button):focus-visible {
 .instance-editor .pg-fields label:nth-child(3){grid-column:1/-1}
 .instance-editor fieldset{min-width:0}
 .pg-data td{max-width:440px;white-space:normal;overflow-wrap:anywhere}
-.pg-data .card-heading{gap:12px;flex-wrap:wrap}
-.pg-data .card-heading input{max-width:220px}
 .pg-data .form-grid{margin-bottom:14px}
 @media(max-width:600px){
 .engine-options{grid-template-columns:1fr}

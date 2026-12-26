@@ -158,6 +158,13 @@ async function test(engine) {
     await sql("REVOKE CONNECT ON DATABASE other FROM PUBLIC");
     const change = (body) =>
       api(path + "/postgresql?database=postgres", "POST", body);
+    const protectedDatabase = await api(
+      path + "/postgresql?database=other",
+      "POST",
+      { action: "drop_database", name: "postgres" },
+      400,
+    );
+    assert.match(protectedDatabase.message, /initial database/);
     const role = {
       action: "role",
       name: "reader",

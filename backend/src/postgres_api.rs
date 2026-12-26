@@ -108,6 +108,12 @@ async fn inspect(
 #[derive(Deserialize, ToSchema)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum PgChange {
+    CreateDatabase {
+        name: String,
+    },
+    DropDatabase {
+        name: String,
+    },
     Role {
         name: String,
         create: bool,
@@ -152,6 +158,13 @@ struct Scope {
 impl PgChange {
     fn sql(&self, db: &str) -> Result<String, String> {
         Ok(match self {
+            Self::CreateDatabase { name } => format!("CREATE DATABASE {}", ident(name)?),
+            Self::DropDatabase { name } => {
+                if name == db {
+                    return Err("Change the instance's initial database before deleting it".into());
+                }
+                format!("DROP DATABASE {}", ident(name)?)
+            }
             Self::Role {
                 name,
                 create,
@@ -324,14 +337,30 @@ async fn change(
             terminate: true, ..
         } => "postgresql.terminate",
         PgChange::Signal { .. } => "postgresql.cancel",
+        PgChange::CreateDatabase { .. } => "postgresql.create_database",
+        PgChange::DropDatabase { .. } => "postgresql.drop_database",
         PgChange::Role { .. } => "postgresql.role",
         PgChange::Drop { .. } => "postgresql.drop",
         PgChange::Membership { .. } => "postgresql.membership",
         PgChange::Privilege { .. } => "postgresql.privilege",
     };
     let result: Result<(), String> = async {
-        let sql = input.sql(&q.database)?;
-        let e = s.postgres.entry(&s.store, &id, Some(&q.database)).await?;
+        let database = match &input {
+            PgChange::CreateDatabase { .. } | PgChange::DropDatabase { .. } => {
+                s.store
+                    .config(&id)
+                    .await?
+                    .postgresql
+                    .ok_or("Select a PostgreSQL instance")?
+                    .database
+            }
+            _ => q.database,
+        };
+        let sql = input.sql(&database)?;
+        let e = s.postgres.entry(&s.store, &id, Some(&database)).await?;
+        if let PgChange::DropDatabase { name } = &input {
+            s.postgres.evict_database(&id, name).await;
+        }
         let reply = e.execute(&sql).await?;
         match &input {
             PgChange::Signal { .. } if reply["rows"][0]["sent"] != "t" => {

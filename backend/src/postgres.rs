@@ -52,6 +52,8 @@ fn failure(e: tokio_postgres::Error) -> String {
         Some("42501") => "PostgreSQL permission denied for this operation".into(),
         Some("28P01" | "28000") => "PostgreSQL authentication rejected".into(),
         Some("3D000") => "Database does not exist".into(),
+        Some("42P04") => "PostgreSQL database already exists".into(),
+        Some("55006") => "PostgreSQL object is in use".into(),
         Some("55000") => {
             "Check that pg_stat_statements is loaded in shared_preload_libraries".into()
         }
@@ -225,6 +227,12 @@ pub struct Provider {
     cache: Mutex<Cache>,
 }
 impl Provider {
+    pub async fn evict_database(&self, id: &str, database: &str) {
+        self.cache
+            .lock()
+            .await
+            .remove(&(id.to_owned(), database.to_owned()));
+    }
     pub async fn invalidate(&self, id: &str) {
         self.cache
             .lock()

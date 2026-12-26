@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Search } from "lucide-react";
 import { api, connectionPath, type Connection, type Metric } from "./api";
 import type { components } from "./api-types";
 import { Grid, Panel, Result } from "./ClickHouseUI";
@@ -71,21 +72,27 @@ export function Table({
 }) {
   const query = useRows(scope, view, filter);
   const [search, setSearch] = useState("");
+  const canFilter = (query.data?.length ?? 0) > 6;
   return (
     <Panel
       title={title}
       action={
-        <div className="toolbar">
-          {(query.data?.length ?? 0) > 6 && (
-            <input
-              aria-label={"Filter " + title}
-              placeholder="Filter…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          )}
-          {buttons}
-        </div>
+        (canFilter || buttons) && (
+          <div className="pg-table-controls">
+            {canFilter && (
+              <div className="pg-table-filter">
+                <Search size={14} aria-hidden="true" />
+                <input
+                  aria-label={"Filter " + title}
+                  placeholder="Filter…"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+            )}
+            {buttons}
+          </div>
+        )
       }
     >
       <Result query={query}>
@@ -154,30 +161,27 @@ function Overview({
       <Panel
         title="Cluster metrics"
         action={
-          <div className="toolbar">
+          <div className="history-controls pg-metric-controls">
             <SelectControl
               label="Metric"
               value={series}
               onValueChange={setSeries}
               options={[
-                "connections",
-                "transactions/s",
-                "cache_hit",
-                "locks",
-                "deadlocks",
-              ].map((value) => ({
-                value,
-                label: value === "cache_hit" ? "Cache hit %" : value,
-              }))}
+                { value: "connections", label: "Connections" },
+                { value: "transactions/s", label: "Transactions/s" },
+                { value: "cache_hit", label: "Cache hit %" },
+                { value: "locks", label: "Locks" },
+                { value: "deadlocks", label: "Deadlocks" },
+              ]}
             />
             <SelectControl
               label="Time range"
               value={range}
               onValueChange={setRange}
               options={[
-                { value: "1800000", label: "30 minutes" },
-                { value: "21600000", label: "6 hours" },
-                { value: "86400000", label: "24 hours" },
+                { value: "1800000", label: "30 min" },
+                { value: "21600000", label: "6 hr" },
+                { value: "86400000", label: "24 hr" },
                 { value: "604800000", label: "7 days" },
               ]}
             />
@@ -195,30 +199,162 @@ function Overview({
     </>
   );
 }
-function Catalog({
+type DatabaseChange = Extract<
+  Change,
+  { action: "create_database" | "drop_database" }
+>;
+
+function DatabaseList({
   scope,
+  initialDatabase,
   switchDb,
+  apply,
 }: {
   scope: Scope;
+  initialDatabase: string;
   switchDb: (db: string) => void;
+  apply: Apply;
 }) {
-  const [table, setTable] = useState<Record<string, string>>();
+  const [change, setChange] = useState<DatabaseChange>();
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const deleting = change?.action === "drop_database";
+  const valid = deleting ? input === change.name : !!input.trim();
+  const label = deleting ? "Delete database" : "Create database";
+
+  function open(next: DatabaseChange) {
+    setInput("");
+    setError("");
+    setChange(next);
+  }
+
   return (
     <>
       <Table
         scope={scope}
         view="databases"
         title="Databases"
-        action={(r) => (
+        buttons={
           <Button
-            variant="outline"
             size="sm"
-            disabled={!r.accessible || scope.database === r.name}
-            onClick={() => switchDb(String(r.name))}
+            onClick={() => open({ action: "create_database", name: "" })}
           >
-            {scope.database === r.name ? "Selected" : "Open"}
+            Create database
           </Button>
-        )}
+        }
+        action={(row) => {
+          const name = String(row.name);
+          const selected = scope.database === name;
+          return (
+            <div className="toolbar">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!row.accessible || selected}
+                onClick={() => switchDb(name)}
+              >
+                {selected ? "Selected" : "Open"}
+              </Button>
+              {name === initialDatabase ? (
+                <span className="text-xs text-muted-foreground">
+                  Initial database
+                </span>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Delete database ${name}`}
+                  onClick={() => open({ action: "drop_database", name })}
+                >
+                  Delete
+                </Button>
+              )}
+            </div>
+          );
+        }}
+      />
+      {change && (
+        <Dialog
+          open
+          onOpenChange={(value) => !value && !busy && setChange(undefined)}
+          title={deleting ? `Delete database ${change.name}?` : label}
+          description={
+            deleting
+              ? "This permanently deletes the database and all its data. Close any active connections before deleting."
+              : "Enter a name for the new PostgreSQL database."
+          }
+        >
+          <form
+            onSubmit={async (event) => {
+              event.preventDefault();
+              if (!valid || busy) return;
+              setBusy(true);
+              setError("");
+              try {
+                await apply(deleting ? change : { ...change, name: input });
+                setChange(undefined);
+              } catch (err) {
+                setError((err as Error).message);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <label>
+              {deleting ? "Type the database name to confirm" : "Database name"}
+              <input
+                required
+                autoComplete="off"
+                disabled={busy}
+                value={input}
+                onChange={(event) => setInput(event.target.value)}
+              />
+            </label>
+            <ErrorBox error={error} />
+            <div className="form-footer">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() => setChange(undefined)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant={deleting ? "destructive" : "default"}
+                disabled={!valid || busy}
+              >
+                {label}
+              </Button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+    </>
+  );
+}
+
+function Catalog({
+  scope,
+  initialDatabase,
+  switchDb,
+  apply,
+}: {
+  scope: Scope;
+  initialDatabase: string;
+  switchDb: (db: string) => void;
+  apply: Apply;
+}) {
+  const [table, setTable] = useState<Record<string, string>>();
+  return (
+    <>
+      <DatabaseList
+        scope={scope}
+        initialDatabase={initialDatabase}
+        switchDb={switchDb}
+        apply={apply}
       />
       <Table scope={scope} view="schemas" title="Schemas" />
       <Table
@@ -321,6 +457,7 @@ export default function PostgreSQLViews({
 }) {
   const id = connection.id,
     scope = { id, database };
+  const initialDatabase = connection.config.postgresql?.database ?? database;
   const choices = useRows(scope, "databases");
   const cache = useQueryClient();
   const [failure, setFailure] = useState("");
@@ -332,9 +469,18 @@ export default function PostgreSQLViews({
         "POST",
         change,
       );
+      if (change.action === "drop_database" && change.name === database) {
+        switchDb(initialDatabase);
+      }
       await cache.invalidateQueries({ queryKey: ["postgresql", id] });
       void cache.invalidateQueries({ queryKey: ["mcp-tokens"] });
-      notify("PostgreSQL change applied");
+      const message =
+        change.action === "create_database"
+          ? "Database created"
+          : change.action === "drop_database"
+            ? "Database deleted"
+            : "PostgreSQL change applied";
+      notify(message);
     } catch (err) {
       setFailure((err as Error).message);
       throw err;
@@ -342,37 +488,35 @@ export default function PostgreSQLViews({
   };
   return (
     <div className="pg-data" key={database}>
-      <div className="toolbar mb-5">
+      <form
+        className="pg-database-switcher mb-5"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const db = new FormData(event.currentTarget).get("database");
+          if (db) switchDb(String(db));
+        }}
+      >
         <label htmlFor="pg-db">Database</label>
-        <form
-          className="toolbar"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const db = new FormData(event.currentTarget).get("database");
-            if (db) switchDb(String(db));
-          }}
-        >
-          <input
-            id="pg-db"
-            aria-label="Switch database"
-            list="pg-databases"
-            name="database"
-            defaultValue={database}
-            onFocus={(e) => e.target.select()}
-            required
-          />
-          <datalist id="pg-databases">
-            {choices.data
-              ?.filter((d) => d.accessible)
-              .map((d) => (
-                <option key={String(d.name)} value={String(d.name)} />
-              ))}
-          </datalist>
-          <Button variant="outline" type="submit">
-            Switch
-          </Button>
-        </form>
-      </div>
+        <input
+          id="pg-db"
+          aria-label="Switch database"
+          list="pg-databases"
+          name="database"
+          defaultValue={database}
+          onFocus={(e) => e.target.select()}
+          required
+        />
+        <datalist id="pg-databases">
+          {choices.data
+            ?.filter((d) => d.accessible)
+            .map((d) => (
+              <option key={String(d.name)} value={String(d.name)} />
+            ))}
+        </datalist>
+        <Button size="sm" variant="outline" type="submit">
+          Switch
+        </Button>
+      </form>
       <ErrorBox error={failure || choices.error} />
       {page === "overview" && (
         <Overview
@@ -380,7 +524,14 @@ export default function PostgreSQLViews({
           monitoring={connection.config.monitoring !== false}
         />
       )}
-      {page === "databases" && <Catalog scope={scope} switchDb={switchDb} />}
+      {page === "databases" && (
+        <Catalog
+          scope={scope}
+          initialDatabase={initialDatabase}
+          switchDb={switchDb}
+          apply={apply}
+        />
+      )}
       {page === "access" && <PostgresAccess scope={scope} apply={apply} />}
       {page === "operations" && <Operations scope={scope} apply={apply} />}
       {page === "queries" && (
