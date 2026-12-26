@@ -15,7 +15,17 @@ import { ErrorBox } from "./App";
 
 type Target = CH<"Target">;
 type Action = { path: string; method: string; body: unknown; message: string };
-type Perform = (action: Action) => Promise<boolean>;
+type Perform = (action: Action, afterCreate?: Action) => Promise<boolean>;
+
+function fullAccessGrant(username: string, database: string): Action {
+  const body: CH<"FullDatabaseAccess"> = { username, database };
+  return {
+    path: "grants/full-database-access",
+    method: "POST",
+    body,
+    message: "Full database access granted",
+  };
+}
 export default function ClickHouseAccess({
   id,
   capabilities,
@@ -33,26 +43,35 @@ export default function ClickHouseAccess({
   const privileges = useCH<CH<"PrivilegeRow">[]>(id, "privileges");
   const [selected, setSelected] = useState<Target>();
   const [create, setCreate] = useState<"user" | "role">();
+  const [grantDatabase, setGrantDatabase] = useState<string>();
   const [confirm, setConfirm] = useState<Action>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const perform: Perform = async ({ path, method, body, message }) => {
+  const perform: Perform = async (
+    { path, method, body, message },
+    afterCreate,
+  ) => {
     if (busy) return false;
     setBusy(true);
     setError("");
+    let completed = false;
     try {
       await chApi(id, path, method, body);
-      notify(message);
+      completed = true;
+      if (afterCreate) {
+        await chApi(id, afterCreate.path, afterCreate.method, afterCreate.body);
+      }
+      notify(afterCreate ? "User created with full database access" : message);
       return true;
     } catch (e) {
       setError(
-        `${(e as Error).message}. Each action is independent; earlier successful actions remain applied. Refresh actual server state before retrying.`,
+        `${completed ? "User created. Full database access could not be confirmed. " : ""}${(e as Error).message}. Refresh actual server state before retrying.`,
       );
-      return false;
+      return completed;
     } finally {
-      setBusy(false);
       await cache.invalidateQueries({ queryKey: ["clickhouse", id] });
       void cache.invalidateQueries({ queryKey: ["capabilities", id] });
+      setBusy(false);
     }
   };
   const user =
@@ -219,6 +238,20 @@ export default function ClickHouseAccess({
                 This access entity is read-only in its configured storage.
               </p>
             )}
+            {user && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="mb-4"
+                disabled={busy || readonly}
+                onClick={() => {
+                  setError("");
+                  setGrantDatabase("");
+                }}
+              >
+                Grant full database access
+              </Button>
+            )}
             <AccessActions
               key={`${selected.kind}:${selected.name}`}
               target={selected}
@@ -331,6 +364,7 @@ export default function ClickHouseAccess({
       )}
       {create && (
         <CreateEntity
+          id={id}
           kind={create}
           busy={busy}
           perform={perform}
@@ -341,6 +375,42 @@ export default function ClickHouseAccess({
           }}
           error={error}
         />
+      )}
+      {grantDatabase !== undefined && user && (
+        <Dialog
+          open
+          onOpenChange={(open) => !busy && !open && setGrantDatabase(undefined)}
+          title="Grant full database access"
+          description={`Choose an existing database for ${user.name}.`}
+        >
+          <DatabaseAccessPicker
+            id={id}
+            database={grantDatabase}
+            onChange={setGrantDatabase}
+            disabled={busy}
+          />
+          <ErrorBox error={error} />
+          <div className="form-footer">
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() => setGrantDatabase(undefined)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={busy || !grantDatabase}
+              onClick={async () => {
+                if (await perform(fullAccessGrant(user.name, grantDatabase))) {
+                  setGrantDatabase(undefined);
+                }
+              }}
+            >
+              Grant full database access
+            </Button>
+          </div>
+        </Dialog>
       )}
       <Dialog
         open={!!confirm}
@@ -436,6 +506,7 @@ function GrantGrid({
   );
 }
 function CreateEntity({
+  id,
   kind,
   busy,
   perform,
@@ -443,6 +514,7 @@ function CreateEntity({
   onCreated,
   error,
 }: {
+  id: string;
   kind: "user" | "role";
   busy: boolean;
   perform: Perform;
@@ -452,6 +524,7 @@ function CreateEntity({
 }) {
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
+  const [database, setDatabase] = useState("");
   const [validation, setValidation] = useState("");
   return (
     <Dialog
@@ -471,12 +544,22 @@ function CreateEntity({
           setValidation(error);
           if (error) return;
           if (
-            await perform({
-              path: kind === "user" ? "users" : "roles",
-              method: "POST",
-              body: kind === "user" ? { name, password } : { name },
-              message: `${kind} created`,
-            })
+            await perform(
+              {
+                path: kind === "user" ? "users" : "roles",
+                method: "POST",
+                body:
+                  kind === "user"
+                    ? {
+                        name,
+                        password,
+                        default_database: database || undefined,
+                      }
+                    : { name },
+                message: `${kind} created`,
+              },
+              database ? fullAccessGrant(name, database) : undefined,
+            )
           )
             onCreated(name);
         }}
@@ -503,6 +586,15 @@ function CreateEntity({
             <span className="text-xs">1–72 UTF-8 bytes · bcrypt_password</span>
           </label>
         )}
+        {kind === "user" && (
+          <DatabaseAccessPicker
+            id={id}
+            database={database}
+            onChange={setDatabase}
+            disabled={busy}
+            optional
+          />
+        )}
         <ErrorBox error={validation || error} />
         <div className="form-footer">
           <Button
@@ -519,6 +611,51 @@ function CreateEntity({
         </div>
       </form>
     </Dialog>
+  );
+}
+function DatabaseAccessPicker({
+  id,
+  database,
+  onChange,
+  disabled,
+  optional = false,
+}: {
+  id: string;
+  database: string;
+  onChange: (database: string) => void;
+  disabled: boolean;
+  optional?: boolean;
+}) {
+  const databases = useCH<CH<"DatabaseRow">[]>(id, "databases");
+  return (
+    <div className="mt-4">
+      <label>
+        Full database access
+        <SelectControl
+          label="Full database access"
+          value={database}
+          onValueChange={onChange}
+          disabled={disabled || databases.isPending || !!databases.error}
+          options={[
+            {
+              value: "",
+              label: optional ? "No database grant" : "Select a database",
+              disabled: !optional,
+            },
+            ...(databases.data || [])
+              .filter(({ name }) => name !== "*")
+              .map(({ name }) => ({ value: name, label: name })),
+          ]}
+        />
+      </label>
+      <ErrorBox error={databases.error} />
+      {database && (
+        <p className="notice mt-3">
+          The user can manage all objects in {database} and drop the database.
+          {optional && " This will also be the user's default database."}
+        </p>
+      )}
+    </div>
   );
 }
 function ActionForm({

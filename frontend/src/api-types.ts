@@ -189,7 +189,7 @@ export interface paths {
         };
         get: operations["databases"];
         put?: never;
-        post?: never;
+        post: operations["clickhouse_create_database"];
         delete?: never;
         options?: never;
         head?: never;
@@ -223,6 +223,22 @@ export interface paths {
         put?: never;
         post: operations["grant"];
         delete: operations["revoke"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/{id}/clickhouse/grants/full-database-access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["clickhouse_grant_full_database_access"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -816,6 +832,14 @@ export interface components {
         };
         /** @enum {string} */
         CopyStatus: "queued" | "running" | "succeeded" | "failed" | "interrupted";
+        CreateDatabase: {
+            name: string;
+        };
+        CreateUser: {
+            default_database?: string | null;
+            name: string;
+            password?: string | null;
+        };
         /** @enum {string} */
         DatabaseEngine: "mongodb" | "clickhouse" | "postgresql";
         DatabaseRow: {
@@ -832,6 +856,10 @@ export interface components {
         Feature: {
             available: boolean;
             reason?: string | null;
+        };
+        FullDatabaseAccess: {
+            database: string;
+            username: string;
         };
         GrantChange: {
             column?: string | null;
@@ -1439,6 +1467,31 @@ export interface operations {
             };
         };
     };
+    clickhouse_create_database: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateDatabase"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MutationResult"];
+                };
+            };
+        };
+    };
     default_roles: {
         parameters: {
             query?: never;
@@ -1522,6 +1575,31 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["GrantChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MutationResult"];
+                };
+            };
+        };
+    };
+    clickhouse_grant_full_database_access: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FullDatabaseAccess"];
             };
         };
         responses: {
@@ -1866,7 +1944,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["UserChange"];
+                "application/json": components["schemas"]["CreateUser"];
             };
         };
         responses: {

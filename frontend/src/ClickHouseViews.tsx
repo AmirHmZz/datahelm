@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   ArrowDownToLine,
@@ -39,9 +39,14 @@ export default function ClickHouseViews({
       {page === "overview" && (
         <Overview connection={connection} capabilities={capabilities} />
       )}
-      {page === "databases" && <Catalog id={id} />}
+      {page === "databases" && <Catalog key={id} id={id} notify={notify} />}
       {page === "access" && (
-        <ClickHouseAccess id={id} capabilities={capabilities} notify={notify} />
+        <ClickHouseAccess
+          key={id}
+          id={id}
+          capabilities={capabilities}
+          notify={notify}
+        />
       )}
       {page === "operations" && (
         <Queries id={id} capabilities={capabilities} notify={notify} />
@@ -217,10 +222,21 @@ function Overview({
     </>
   );
 }
-function Catalog({ id }: { id: string }) {
+function Catalog({
+  id,
+  notify,
+}: {
+  id: string;
+  notify: (message: string) => void;
+}) {
+  const cache = useQueryClient();
   const databases = useCH<CH<"DatabaseRow">[]>(id, "databases");
   const [chosenDb, setDb] = useState("");
   const [table, setTable] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const db = chosenDb || databases.data?.[0]?.name || "";
   const tables = useCH<CH<"TableRow">[]>(
     id,
@@ -240,18 +256,30 @@ function Catalog({ id }: { id: string }) {
       <Panel
         title="Tables and views"
         action={
-          <SelectControl
-            label="Database"
-            value={db}
-            onValueChange={(v) => {
-              setDb(v);
-              setTable("");
-            }}
-            options={(databases.data || []).map((r) => ({
-              value: r.name,
-              label: `${r.name} · ${r.engine}`,
-            }))}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <SelectControl
+              label="Database"
+              value={db}
+              onValueChange={(v) => {
+                setDb(v);
+                setTable("");
+              }}
+              options={(databases.data || []).map((r) => ({
+                value: r.name,
+                label: `${r.name} · ${r.engine}`,
+              }))}
+            />
+            <Button
+              size="sm"
+              onClick={() => {
+                setName("");
+                setError("");
+                setCreating(true);
+              }}
+            >
+              Create database
+            </Button>
+          </div>
         }
       >
         {db ? (
@@ -318,6 +346,58 @@ function Catalog({ id }: { id: string }) {
           </Result>
         </Panel>
       )}
+      <Dialog
+        open={creating}
+        onOpenChange={(open) => !busy && setCreating(open)}
+        title="Create ClickHouse database"
+        description="Create an empty database on the connected server."
+      >
+        <form
+          onSubmit={async (event) => {
+            event.preventDefault();
+            if (busy || !name.trim()) return;
+            setBusy(true);
+            setError("");
+            try {
+              await chApi(id, "databases", "POST", { name });
+              setDb(name);
+              setTable("");
+              setCreating(false);
+              notify("Database created");
+            } catch (e) {
+              setError((e as Error).message);
+            } finally {
+              await cache.invalidateQueries({
+                queryKey: ["clickhouse", id, "databases"],
+              });
+              setBusy(false);
+            }
+          }}
+        >
+          <label>
+            Database name
+            <input
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          <ErrorBox error={error} />
+          <div className="form-footer">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => setCreating(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busy || !name.trim()}>
+              Create database
+            </Button>
+          </div>
+        </form>
+      </Dialog>
     </>
   );
 }

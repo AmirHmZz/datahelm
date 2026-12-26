@@ -196,6 +196,62 @@ try {
   console.log(
     "Verified saved connections, engine isolation, catalog, and history",
   );
+  const appDb = "datahelm_app_db";
+  const appUser = "datahelm_app_user";
+  const appPassword = "app-fixture-password";
+  const appSql = (query) =>
+    fetch("http://127.0.0.1:28123/", {
+      method: "POST",
+      headers: {
+        "X-ClickHouse-User": appUser,
+        "X-ClickHouse-Key": appPassword,
+      },
+      body: query,
+    });
+  await api(path("databases"), "POST", { name: appDb });
+  assert((await api(path("databases"))).some((db) => db.name === appDb));
+  await api(path("databases"), "POST", { name: appDb }, 400);
+  await api(path("users"), "POST", {
+    name: appUser,
+    password: appPassword,
+    default_database: appDb,
+  });
+  const fullAccess = path("grants/full-database-access");
+  await api(fullAccess, "POST", { username: appUser, database: "*" }, 400);
+  const readSibling = "SELECT id FROM fixture.records";
+  assert.equal(
+    (await appSql(readSibling)).headers.get("x-clickhouse-exception-code"),
+    "497",
+  );
+  await api(fullAccess, "POST", { username: appUser, database: appDb });
+  for (const [query, expected] of [
+    ["SELECT currentDatabase()", appDb],
+    ["CREATE TABLE records (id UInt64) ENGINE = MergeTree ORDER BY id", ""],
+    ["INSERT INTO records VALUES (1)", ""],
+    ["ALTER TABLE records ADD COLUMN value String", ""],
+    ["SELECT id FROM records", "1"],
+    [`DROP DATABASE ${appDb}`, ""],
+  ]) {
+    const response = await appSql(query);
+    const body = await response.text();
+    assert(response.ok, `${query}: ${body}`);
+    assert.equal(body.trim(), expected);
+    if (query === "SELECT id FROM records") {
+      assert.equal(
+        (await appSql(readSibling)).headers.get("x-clickhouse-exception-code"),
+        "497",
+      );
+      assert.equal(
+        (await appSql(`GRANT SELECT ON ${appDb}.* TO restricted`)).headers.get(
+          "x-clickhouse-exception-code",
+        ),
+        "497",
+      );
+    }
+  }
+  assert(!(await api(path("databases"))).some((db) => db.name === appDb));
+  await api(path("users"), "DELETE", { name: appUser });
+  console.log("Verified database creation and full database access scope");
   const name = "datahelm_api_user",
     role = "datahelm_api_role",
     parent = "datahelm_parent";

@@ -370,6 +370,42 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "clickhouse_create_database",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDatabase"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MutationResult"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/connections/{id}/clickhouse/default-roles": {
@@ -494,6 +530,44 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/GrantChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MutationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connections/{id}/clickhouse/grants/full-database-access": {
+      "post": {
+        "tags": [],
+        "operationId": "clickhouse_grant_full_database_access",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FullDatabaseAccess"
               }
             }
           },
@@ -1005,7 +1079,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/UserChange"
+                "$ref": "#/components/schemas/CreateUser"
               }
             }
           },
@@ -2533,6 +2607,42 @@
           "interrupted"
         ]
       },
+      "CreateDatabase": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateUser": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "default_database": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "DatabaseEngine": {
         "type": "string",
         "enum": [
@@ -2603,6 +2713,22 @@
             ]
           }
         }
+      },
+      "FullDatabaseAccess": {
+        "type": "object",
+        "required": [
+          "username",
+          "database"
+        ],
+        "properties": {
+          "database": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "GrantChange": {
         "type": "object",

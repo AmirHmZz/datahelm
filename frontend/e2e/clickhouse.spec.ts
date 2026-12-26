@@ -57,6 +57,16 @@ test("ClickHouse connection, catalog, access actions, and engine switching", asy
     page.getByRole("heading", { name: "Columns · fixture.records" }),
   ).toBeVisible();
   await page
+    .getByRole("button", { name: "Create database", exact: true })
+    .click();
+  const createDatabase = page.getByRole("dialog");
+  await createDatabase.getByLabel("Database name").fill("browser_app");
+  await createDatabase.getByRole("button", { name: "Create database" }).click();
+  await expect(createDatabase).toHaveCount(0);
+  await expect(
+    page.getByRole("combobox", { name: "Database", exact: true }),
+  ).toContainText("browser_app");
+  await page
     .getByRole("button", { name: "Users & roles", exact: true })
     .click();
   await page.getByRole("button", { name: "Create role", exact: true }).click();
@@ -70,8 +80,22 @@ test("ClickHouse connection, catalog, access actions, and engine switching", asy
   dialog = page.getByRole("dialog");
   await dialog.getByLabel("Username", { exact: true }).fill("browser_user");
   await dialog.getByLabel(/^Password/).fill("browser-password");
+  await select(page, "Full database access", "browser_app");
+  await expect(dialog.getByText(/drop the database/)).toBeVisible();
   await dialog
     .getByRole("button", { name: "Create user", exact: true })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("status")).toContainText(
+    "User created with full database access",
+  );
+  await page
+    .getByRole("button", { name: "Grant full database access" })
+    .click();
+  dialog = page.getByRole("dialog");
+  await select(page, "Full database access", "browser_app");
+  await dialog
+    .getByRole("button", { name: "Grant full database access" })
     .click();
   await expect(dialog).toHaveCount(0);
   await select(page, "Assign role", "browser_role");

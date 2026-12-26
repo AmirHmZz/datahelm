@@ -17,6 +17,7 @@ use utoipa::OpenApi;
 #[openapi(
     paths(
         databases,
+        create_database,
         tables,
         columns,
         replicas,
@@ -33,6 +34,7 @@ use utoipa::OpenApi;
         create_role,
         delete_role,
         grant,
+        grant_full_database_access,
         revoke,
         assign_role,
         revoke_role,
@@ -57,6 +59,9 @@ use utoipa::OpenApi;
         TargetKind,
         Target,
         UserChange,
+        CreateUser,
+        CreateDatabase,
+        FullDatabaseAccess,
         RoleChange,
         GrantChange,
         RoleGrantChange,
@@ -73,7 +78,10 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
 }
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/connections/{id}/clickhouse/databases", get(databases))
+        .route(
+            "/connections/{id}/clickhouse/databases",
+            get(databases).post(create_database),
+        )
         .route("/connections/{id}/clickhouse/tables", get(tables))
         .route("/connections/{id}/clickhouse/columns", get(columns))
         .route("/connections/{id}/clickhouse/replicas", get(replicas))
@@ -94,6 +102,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/connections/{id}/clickhouse/grants",
             get(grants).post(grant).delete(revoke),
+        )
+        .route(
+            "/connections/{id}/clickhouse/grants/full-database-access",
+            post(grant_full_database_access),
         )
         .route(
             "/connections/{id}/clickhouse/role-grants",
@@ -147,6 +159,46 @@ read!(
     DatabaseRow,
     "SELECT name,engine FROM system.databases ORDER BY name"
 );
+#[utoipa::path(post,path="/api/v1/connections/{id}/clickhouse/databases",operation_id="clickhouse_create_database",request_body=CreateDatabase,responses((status=200,body=MutationResult)))]
+async fn create_database(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<CreateDatabase>,
+) -> ApiResult<Json<MutationResult>> {
+    check(&s, &id).await?;
+    let lock = s.clickhouse.mutation_lock(&id).await;
+    let _guard = lock.lock().await;
+    let name = identifier(&input.name)?;
+    let result = s
+        .clickhouse
+        .execute_mutation(&s.store, &id, &format!("CREATE DATABASE {name}"))
+        .await;
+    finish(&s, &id, "clickhouse.database.create", result).await
+}
+
+async fn existing_database(s: &AppState, id: &str, name: &str) -> Result<String, String> {
+    let quoted = identifier(name)?;
+    if name == "*" {
+        return Err("Choose one database by name".into());
+    }
+    let rows: Vec<DatabaseRow> = s
+        .clickhouse
+        .rows(
+            &s.store,
+            id,
+            &format!(
+                "SELECT name, engine FROM system.databases WHERE name = {} LIMIT 1",
+                literal(name)
+            ),
+        )
+        .await?;
+    if rows.is_empty() {
+        return Err(
+            "The selected database is missing or not visible to the connected account".into(),
+        );
+    }
+    Ok(quoted)
+}
 read!(
     replicas,
     "/api/v1/connections/{id}/clickhouse/replicas",
@@ -236,11 +288,11 @@ async fn kill(
     let result = s.clickhouse.kill(&s.store, &id, &input.token).await;
     finish(&s, &id, "clickhouse.query.kill", result).await
 }
-#[utoipa::path(post,path="/api/v1/connections/{id}/clickhouse/users",operation_id="clickhouse_create_user",request_body=UserChange,responses((status=200,body=MutationResult)))]
+#[utoipa::path(post,path="/api/v1/connections/{id}/clickhouse/users",operation_id="clickhouse_create_user",request_body=CreateUser,responses((status=200,body=MutationResult)))]
 async fn create_user(
     State(s): State<AppState>,
     Path(id): Path<String>,
-    Json(input): Json<UserChange>,
+    Json(input): Json<CreateUser>,
 ) -> ApiResult<Json<MutationResult>> {
     check(&s, &id).await?;
     let lock = s.clickhouse.mutation_lock(&id).await;
@@ -248,13 +300,13 @@ async fn create_user(
     let result = async {
         let name = identifier(&input.name)?;
         let secret = clickhouse::password(input.password.as_deref().unwrap_or(""))?;
-        s.clickhouse
-            .execute_mutation(
-                &s.store,
-                &id,
-                &format!("CREATE USER {name} IDENTIFIED WITH bcrypt_password BY {secret} HOST ANY"),
-            )
-            .await
+        let mut sql =
+            format!("CREATE USER {name} IDENTIFIED WITH bcrypt_password BY {secret} HOST ANY");
+        if let Some(database) = input.default_database {
+            let database = existing_database(&s, &id, &database).await?;
+            sql.push_str(&format!(" DEFAULT DATABASE {database}"));
+        }
+        s.clickhouse.execute_mutation(&s.store, &id, &sql).await
     }
     .await;
     finish(&s, &id, "clickhouse.user.create", result).await
@@ -402,6 +454,35 @@ async fn grant(
     Json(input): Json<GrantChange>,
 ) -> ApiResult<Json<MutationResult>> {
     change_grant(s, id, input, false).await
+}
+
+#[utoipa::path(post,path="/api/v1/connections/{id}/clickhouse/grants/full-database-access",operation_id="clickhouse_grant_full_database_access",request_body=FullDatabaseAccess,responses((status=200,body=MutationResult)))]
+async fn grant_full_database_access(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<FullDatabaseAccess>,
+) -> ApiResult<Json<MutationResult>> {
+    check(&s, &id).await?;
+    let lock = s.clickhouse.mutation_lock(&id).await;
+    let _guard = lock.lock().await;
+    let result = async {
+        let database = existing_database(&s, &id, &input.database).await?;
+        let target = Target {
+            kind: TargetKind::User,
+            name: input.username,
+        };
+        s.clickhouse.target(&s.store, &id, &target, false).await?;
+        let username = identifier(&target.name)?;
+        s.clickhouse
+            .execute_mutation(
+                &s.store,
+                &id,
+                &format!("GRANT ALL ON {database}.* TO {username}"),
+            )
+            .await
+    }
+    .await;
+    finish(&s, &id, "clickhouse.privilege.full_database_access", result).await
 }
 #[utoipa::path(delete,path="/api/v1/connections/{id}/clickhouse/grants",request_body=GrantChange,responses((status=200,body=MutationResult)))]
 async fn revoke(

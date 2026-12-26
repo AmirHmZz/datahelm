@@ -138,6 +138,8 @@ The authenticated API exposes `POST /api/v1/database-copies` (source/destination
 
 ## ClickHouse access and behavior
 
+On **Databases**, use **Create database** to create an empty database. In **Users & roles**, choose **Full database access** when creating a user, or select an existing user and choose **Grant full database access**. The preset applies `GRANT ALL ON database.*` on self-managed ClickHouse, including permission to drop that database. A new user also gets the selected database as its default. ClickHouse Cloud rejects `GRANT ALL`.
+
 Choose **ClickHouse** when adding a connection. Use an HTTP(S) endpoint such as `http://clickhouse:8123` or `https://clickhouse.example.com:8443`, a database (normally `default`), and a database username/password. Native TCP ports 9000/9440 are not HTTP endpoints. The backend must reach the endpoint; `localhost` inside Docker means the Datahelm container. Credentials belong in the dedicated fields, never in the endpoint URL. HTTPS verifies the original hostname, including over SSH; upload your CA for private certificates. SSH supports the same host fingerprint verification, passwords, keys, and passphrases as MongoDB. Client-certificate and external database authentication configuration are outside this release.
 
 Existing connections without an engine field remain MongoDB connections. A saved connection's engine cannot change; create a new connection to use another engine. ClickHouse secrets share the existing encrypted vault and master key. Blank connection-password edits preserve the saved secret; use the explicit remove action to clear it. Changing a database user's password does not change saved connection credentials automatically.
