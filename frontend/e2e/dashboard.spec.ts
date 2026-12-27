@@ -162,11 +162,16 @@ test("sign in, save a connection, inspect all pages, preserve secrets, and confi
     page.getByRole("heading", { name: "Browser validation", exact: true }),
   ).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "Toggle navigation" }).click();
-  await expect(page.locator("aside")).toHaveClass(/open/);
-  await page
+  const sidebar = page.locator("#connections-navigation");
+  const navigationToggle = page.getByRole("button", {
+    name: "Toggle navigation",
+  });
+  await navigationToggle.click();
+  await expect(sidebar).toHaveClass(/\bopen\b/);
+  await sidebar
     .getByRole("button", { name: "Close navigation", exact: true })
     .click();
+  await expect(navigationToggle).toHaveAttribute("aria-expanded", "false");
   await select(page, "Theme", "Light");
   await page.screenshot({ path: "test-results/mobile.png", fullPage: true });
   expect(errors).toEqual([]);
