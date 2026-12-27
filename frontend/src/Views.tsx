@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ComponentProps } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -18,8 +18,10 @@ import {
   Search,
   ChevronRight,
   Layers,
+  Pause,
   Play,
   Square,
+  type LucideIcon,
 } from "lucide-react";
 import { Chart } from "./components/Telemetry";
 import {
@@ -64,6 +66,17 @@ function Card({
       </div>
       {children}
     </section>
+  );
+}
+function TableFilter({
+  icon: Icon = Search,
+  ...props
+}: ComponentProps<"input"> & { icon?: LucideIcon }) {
+  return (
+    <div className="table-filter">
+      <Icon size={14} aria-hidden="true" />
+      <input {...props} />
+    </div>
   );
 }
 function Details({
@@ -517,10 +530,14 @@ export function Operations({
       <ErrorBox error={query.error || error} />
       <Card
         title="Current operations"
-        description="Active client operations on the connected node · refreshes every 5 seconds"
+        description={
+          paused
+            ? "Active client operations · updates paused"
+            : "Active client operations on this node · refreshes every 5 seconds"
+        }
         action={
-          <div className="toolbar">
-            <input
+          <div className="table-controls operation-controls">
+            <TableFilter
               aria-label="Search operations"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -530,7 +547,6 @@ export function Operations({
               label="Minimum operation duration"
               value={duration}
               onValueChange={(value) => setDuration(Number(value))}
-              className="!w-auto !py-1.5 text-xs"
               options={[
                 { value: 0, label: "All durations" },
                 { value: 5, label: "Over 5 seconds" },
@@ -543,8 +559,9 @@ export function Operations({
               variant="outline"
               onClick={() => setPaused(!paused)}
               aria-label={paused ? "Resume updates" : "Pause updates"}
+              title={paused ? "Resume updates" : "Pause updates"}
             >
-              {paused ? <Play size={13} /> : <Square size={13} />}
+              {paused ? <Play size={14} /> : <Pause size={14} />}
             </Button>
           </div>
         }
@@ -556,12 +573,16 @@ export function Operations({
             <table>
               <thead>
                 <tr>
-                  <th>Operation</th>
-                  <th>Namespace</th>
-                  <th>Duration</th>
-                  <th>Client</th>
-                  <th>Node</th>
-                  <th />
+                  <th scope="col">Operation</th>
+                  <th scope="col">Namespace</th>
+                  <th scope="col" className="table-number">
+                    Duration
+                  </th>
+                  <th scope="col">Client</th>
+                  <th scope="col">Node</th>
+                  <th scope="col" className="table-actions">
+                    Actions
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -576,14 +597,14 @@ export function Operations({
                       </button>
                     </td>
                     <td className="mono">{row.operation.ns || "—"}</td>
-                    <td className="mono">
+                    <td className="mono table-number">
                       {formatNumber(row.operation.secs_running)} s
                     </td>
                     <td className="mono text-[10px]">
                       {row.operation.client || "internal"}
                     </td>
                     <td className="mono text-[10px]">{row.source}</td>
-                    <td>
+                    <td className="table-actions">
                       <Button
                         variant="destructive"
                         size="sm"
@@ -698,6 +719,7 @@ export function SlowQueries({
       capabilities?.features?.profiler?.available !== false,
   });
   const items = profiles.data?.items || [];
+  const profiling = settings.data?.was > 0;
   async function changeProfiler(enabled: boolean, slow_ms?: number) {
     setError("");
     try {
@@ -748,62 +770,79 @@ export function SlowQueries({
           title="Database profiler"
           description={`Node-specific profiling for ${selected}`}
           action={
-            <span className={`badge ${settings.data?.was > 0 ? "green" : ""}`}>
-              {settings.data?.was > 0 ? "ENABLED" : "DISABLED"}
+            <span className="profiler-status" data-enabled={profiling}>
+              {settings.isPending && settings.fetchStatus === "fetching"
+                ? "Loading"
+                : !settings.data
+                  ? "Unavailable"
+                  : profiling
+                    ? "Enabled"
+                    : "Disabled"}
             </span>
           }
         >
-          <div className="p-5 flex flex-wrap items-center gap-4">
-            <div className="flex-1 text-xs text-muted-foreground leading-6">
-              {capabilities?.features?.profiler_write?.reason ||
-                capabilities?.features?.profiler?.reason ||
-                "Profiling captures query details and can add overhead. Existing filters and sampling settings are preserved. Threshold changes also affect this node’s diagnostic slow logging."}
-              <p className="mono text-[10px] mt-2">
-                Current threshold: {settings.data?.slowms ?? "—"} ms · sample
-                rate: {settings.data?.sampleRate ?? "—"}
+          <div className="profiler-layout">
+            <div className="profiler-summary">
+              <dl className="profiler-readings">
+                <div>
+                  <dt>Current threshold</dt>
+                  <dd>
+                    {settings.data?.slowms != null
+                      ? `${settings.data.slowms} ms`
+                      : "—"}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Sample rate</dt>
+                  <dd>{settings.data?.sampleRate ?? "—"}</dd>
+                </div>
+              </dl>
+              <p>
+                {capabilities?.features?.profiler_write?.reason ||
+                  capabilities?.features?.profiler?.reason ||
+                  "Profiling captures query details and can add overhead. It preserves existing filters and sampling settings. The threshold also controls slow logging on this node."}
               </p>
             </div>
-            <label>
-              Slow threshold (ms)
-              <input
-                type="number"
-                min={0}
-                max={600000}
-                className="!w-32"
-                value={threshold}
-                placeholder={String(settings.data?.slowms ?? 100)}
-                onChange={(e) => setThreshold(e.target.value)}
-              />
-            </label>
-            <Button
-              variant="outline"
-              disabled={
-                !threshold ||
-                !settings.data ||
-                capabilities?.features?.profiler_write?.available === false
-              }
-              onClick={() =>
-                void changeProfiler(settings.data?.was > 0, Number(threshold))
-              }
-            >
-              Apply threshold
-            </Button>
-            <Button
-              disabled={
-                !settings.data ||
-                capabilities?.features?.profiler_write?.available === false
-              }
-              onClick={() => void changeProfiler(!(settings.data?.was > 0))}
-            >
-              {settings.data?.was > 0 ? (
-                <Square size={13} />
-              ) : (
-                <Play size={13} />
-              )}{" "}
-              {settings.data?.was > 0
-                ? "Disable profiler"
-                : "Enable slow profiling"}
-            </Button>
+            <div className="profiler-controls">
+              <label>
+                Slow threshold (ms)
+                <input
+                  type="number"
+                  min={0}
+                  max={600000}
+                  value={threshold}
+                  placeholder={String(settings.data?.slowms ?? 100)}
+                  onChange={(e) => setThreshold(e.target.value)}
+                />
+              </label>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={
+                  !threshold ||
+                  !settings.data ||
+                  capabilities?.features?.profiler_write?.available === false
+                }
+                onClick={() =>
+                  void changeProfiler(profiling, Number(threshold))
+                }
+              >
+                Apply threshold
+              </Button>
+              <Button
+                className="profiler-toggle"
+                size="sm"
+                variant={profiling ? "outline" : "default"}
+                disabled={
+                  !settings.data ||
+                  capabilities?.features?.profiler_write?.available === false
+                }
+                onClick={() => void changeProfiler(!profiling)}
+              >
+                {profiling ? <Square size={13} /> : <Play size={13} />}
+                {profiling ? "Disable profiler" : "Enable slow profiling"}
+              </Button>
+            </div>
           </div>
         </Card>
       )}
@@ -843,12 +882,20 @@ export function SlowQueries({
               <table>
                 <thead>
                   <tr>
-                    <th>Time</th>
-                    <th>Namespace</th>
-                    <th>Duration</th>
-                    <th>Documents examined</th>
-                    <th>Keys examined</th>
-                    <th />
+                    <th scope="col">Time</th>
+                    <th scope="col">Namespace</th>
+                    <th scope="col" className="table-number">
+                      Duration
+                    </th>
+                    <th scope="col" className="table-number">
+                      Documents examined
+                    </th>
+                    <th scope="col" className="table-number">
+                      Keys examined
+                    </th>
+                    <th scope="col" className="table-actions">
+                      Actions
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -863,16 +910,16 @@ export function SlowQueries({
                           {dateValue(r.ts || r.t)}
                         </td>
                         <td className="mono">{r.ns || r.attr?.ns || "—"}</td>
-                        <td className="mono">
+                        <td className="mono table-number">
                           {formatNumber(r.millis ?? r.attr?.durationMillis)} ms
                         </td>
-                        <td className="mono">
+                        <td className="mono table-number">
                           {formatNumber(r.docsExamined ?? r.attr?.docsExamined)}
                         </td>
-                        <td className="mono">
+                        <td className="mono table-number">
                           {formatNumber(r.keysExamined ?? r.attr?.keysExamined)}
                         </td>
-                        <td>
+                        <td className="table-actions">
                           <Button
                             variant="ghost"
                             size="sm"
@@ -1173,18 +1220,15 @@ export function Access({
             : "Built-in and custom roles with inherited privileges"
         }
         action={
-          <div className="toolbar">
-            <input
+          <div className="table-controls access-controls">
+            <TableFilter
+              icon={Database}
               value={db}
               onChange={(e) => setDb(e.target.value)}
-              placeholder={
-                tab === "users"
-                  ? "All authentication databases"
-                  : "Role database"
-              }
+              placeholder={tab === "users" ? "All databases" : "Role database"}
               aria-label="Authentication or role database"
             />
-            <input
+            <TableFilter
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={`Search ${tab}…`}
@@ -1200,11 +1244,15 @@ export function Access({
             <table>
               <thead>
                 <tr>
-                  <th>{noun}</th>
-                  <th>Database</th>
-                  <th>{tab === "users" ? "Authentication" : "Type"}</th>
-                  <th>Assigned roles</th>
-                  <th />
+                  <th scope="col">{tab === "users" ? "User" : "Role"}</th>
+                  <th scope="col">Database</th>
+                  <th scope="col">
+                    {tab === "users" ? "Authentication" : "Type"}
+                  </th>
+                  <th scope="col">Assigned roles</th>
+                  <th scope="col" className="table-actions">
+                    Actions
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -1249,8 +1297,8 @@ export function Access({
                         ))}
                       </div>
                     </td>
-                    <td>
-                      <div className="flex gap-1">
+                    <td className="table-actions">
+                      <div className="flex justify-end gap-1">
                         <Button
                           variant="ghost"
                           size="icon"

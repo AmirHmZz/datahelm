@@ -6,7 +6,9 @@ import {
   ArrowUpFromLine,
   CheckCircle2,
   HardDrive,
+  Info,
   ListFilter,
+  Plus,
 } from "lucide-react";
 import { Chart } from "./components/Telemetry";
 import {
@@ -26,9 +28,12 @@ import { formatBytes, formatNumber } from "./lib/utils";
 import { ErrorBox, Empty } from "./App";
 
 const scopeNotice = (
-  <p className="notice">
-    Connected server only · SQL-managed access · No ON CLUSTER.
-    Server-configured replication may propagate access changes.
+  <p className="clickhouse-scope">
+    <Info size={15} aria-hidden="true" />
+    <span>
+      Connected server only · SQL-managed access · No ON CLUSTER.
+      Server-configured replication may propagate access changes.
+    </span>
   </p>
 );
 
@@ -250,7 +255,7 @@ function Catalog({
       <Panel
         title="Tables and views"
         action={
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="table-controls catalog-controls">
             <SelectControl
               label="Database"
               value={db}
@@ -271,6 +276,7 @@ function Catalog({
                 setCreating(true);
               }}
             >
+              <Plus size={14} aria-hidden="true" />
               Create database
             </Button>
           </div>
@@ -296,10 +302,12 @@ function Catalog({
                   { label: "Engine", render: (r) => r.engine },
                   {
                     label: "Rows (metadata)",
+                    numeric: true,
                     render: (r) => r.total_rows ?? "Unavailable",
                   },
                   {
                     label: "Storage",
+                    numeric: true,
                     render: (r) =>
                       r.total_bytes == null
                         ? "Unavailable"

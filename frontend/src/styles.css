@@ -750,6 +750,47 @@ a {
   min-width: 0;
   max-width: 100%;
 }
+.card-heading:has(> .table-controls) {
+  padding-block: 12px;
+}
+.table-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(100%, var(--table-controls-width));
+  margin-inline-start: auto;
+}
+.access-controls {
+  --table-controls-width: 24rem;
+}
+.operation-controls {
+  --table-controls-width: 27rem;
+}
+.catalog-controls {
+  --table-controls-width: 30rem;
+}
+.table-controls > button {
+  flex-shrink: 0;
+  height: 36px;
+}
+.table-controls .select-trigger {
+  width: auto;
+}
+.catalog-controls .select-trigger {
+  flex: 1 1 0;
+  height: auto;
+}
+.catalog-controls .select-trigger > span:first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.table-controls .table-filter {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.table-controls .table-filter input {
+  font-size: 12px;
+}
 .card-title,
 .fleet-toolbar h2,
 .mcp-endpoint h2 {
@@ -812,17 +853,25 @@ table {
 }
 th {
   text-align: left;
-  color: var(--muted-foreground);
-  font-size: 11px;
-  font-weight: 500;
-  padding: 11px 18px;
-  background: color-mix(in srgb, var(--muted) 55%, transparent);
+  color: color-mix(in srgb, var(--foreground) 25%, var(--muted-foreground));
+  font-size: 12px;
+  font-weight: 600;
+  padding: 10px 20px;
+  background: color-mix(in srgb, var(--muted) 72%, var(--panel));
   white-space: nowrap;
 }
 td {
-  padding: 13px 18px;
+  padding: 12px 20px;
   border-top: 1px solid var(--border);
   vertical-align: middle;
+}
+.table-number,
+.table-actions {
+  text-align: end;
+}
+.table-actions {
+  width: 1%;
+  white-space: nowrap;
 }
 tbody tr:is(:hover, :focus-within) {
   background: color-mix(in srgb, var(--muted) 48%, transparent);
@@ -866,6 +915,100 @@ tbody tr:is(:hover, :focus-within) {
   background: color-mix(in srgb, currentColor 7%, transparent);
   margin-top: 0;
 }
+.clickhouse-scope {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.clickhouse-scope svg {
+  flex: none;
+  margin-top: 1px;
+}
+.instance-overview > .clickhouse-scope {
+  margin-bottom: 0;
+}
+.profiler-layout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px 24px;
+  padding: 18px 20px;
+}
+.profiler-summary {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.profiler-summary p {
+  max-width: 62ch;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.profiler-readings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin-bottom: 12px;
+}
+.profiler-readings dt {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.profiler-readings dd {
+  margin-top: 3px;
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.profiler-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 600;
+}
+.profiler-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.profiler-status[data-enabled="true"] {
+  border-color: color-mix(in srgb, var(--success) 32%, var(--border));
+  color: var(--success);
+}
+.profiler-controls {
+  flex: 0 1 320px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--muted) 32%, var(--panel));
+}
+.profiler-controls :is(input, button) {
+  height: 36px;
+}
+.profiler-toggle {
+  grid-column: 1 / -1;
+}
 .toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -894,12 +1037,12 @@ tbody tr:is(:hover, :focus-within) {
 .pg-database-switcher > button {
   min-height: 36px;
 }
-.pg-table-filter {
+.table-filter {
   position: relative;
   width: clamp(7rem, 35vw, 11rem);
   min-width: 0;
 }
-.pg-table-filter svg {
+.table-filter svg {
   position: absolute;
   inset-inline-start: 10px;
   top: 50%;
@@ -907,13 +1050,13 @@ tbody tr:is(:hover, :focus-within) {
   color: var(--muted-foreground);
   pointer-events: none;
 }
-.pg-table-filter input,
+.table-filter input,
 .pg-database-switcher input {
   min-height: 36px;
   padding: 7px 10px;
   font-size: 12px;
 }
-.pg-table-filter input {
+.table-filter input {
   padding-inline-start: 31px;
 }
 .instance-overview {
@@ -1755,6 +1898,17 @@ button:is(.connection-item, .tab, .database-button):focus-visible {
   }
 }
 @media (max-width: 600px) {
+  .table-controls {
+    width: 100%;
+    margin-inline-start: 0;
+  }
+  th,
+  td {
+    padding-inline: 14px;
+  }
+  .profiler-layout {
+    padding: 14px;
+  }
   .topbar-breadcrumb .breadcrumb-item:first-child,
   .topbar-breadcrumb .breadcrumb-separator:nth-child(2) {
     display: none;
@@ -1826,6 +1980,17 @@ button:is(.connection-item, .tab, .database-button):focus-visible {
   }
   .toast {
     inset: auto 16px 16px;
+  }
+}
+@media (max-width: 440px) {
+  .operation-controls {
+    flex-wrap: wrap;
+  }
+  .operation-controls .table-filter {
+    flex-basis: 100%;
+  }
+  .operation-controls .select-trigger {
+    flex: 1 1 0;
   }
 }
 .fleet-list {

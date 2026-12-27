@@ -99,7 +99,7 @@ export function Table({
         (canFilter || buttons) && (
           <div className="pg-table-controls">
             {canFilter && (
-              <div className="pg-table-filter">
+              <div className="table-filter">
                 <Search size={14} aria-hidden="true" />
                 <input
                   aria-label={"Filter " + title}

@@ -26,7 +26,11 @@ export function Grid<T>({
   rowKey = (row) => JSON.stringify(row),
 }: {
   rows: T[];
-  columns: { label: string; render: (row: T) => ReactNode }[];
+  columns: {
+    label: string;
+    render: (row: T) => ReactNode;
+    numeric?: boolean;
+  }[];
   rowKey?: (row: T) => string;
 }) {
   return rows.length ? (
@@ -35,7 +39,13 @@ export function Grid<T>({
         <thead>
           <tr>
             {columns.map((c) => (
-              <th key={c.label}>{c.label}</th>
+              <th
+                key={c.label}
+                scope="col"
+                className={c.numeric ? "table-number" : undefined}
+              >
+                {c.label}
+              </th>
             ))}
           </tr>
         </thead>
@@ -43,7 +53,12 @@ export function Grid<T>({
           {rows.map((r) => (
             <tr key={rowKey(r)}>
               {columns.map((c) => (
-                <td key={c.label}>{c.render(r)}</td>
+                <td
+                  key={c.label}
+                  className={c.numeric ? "table-number" : undefined}
+                >
+                  {c.render(r)}
+                </td>
               ))}
             </tr>
           ))}
