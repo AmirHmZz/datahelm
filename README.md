@@ -102,6 +102,8 @@ Use Streamable HTTP with a client configuration like the following. Substitute t
 
 Call `list-connections` to discover the token's targets. Include the returned `connectionId` in every database tool call, for example `list_tables` with `{"connectionId":"<target-id>"}`. The ID selects the connection database and credential. Native database grants govern what a statement or command can access, including any cross-database references the engine allows. Use accounts with grants limited to the intended resources.
 
+Use the token row actions to edit database access, regenerate the secret, revoke access, or delete the token. Editing takes effect with the current secret and preserves the IDs of retained targets. Regenerating invalidates the previous secret and shows its replacement once. It reactivates revoked tokens and renews expired tokens for their original lifetime. Deleting a token removes it from the list and ends its access. Saved database credentials can still be reused.
+
 ### PostgreSQL and ClickHouse
 
 Enroll a password-authenticated login on each selected instance. The database account determines access, including **writes and destructive statements**. Use a dedicated read-only account for clients that only need reads. Each database target supplies its own database and account. Every database tool call must include the target ID returned by `list-connections`. Each SQL call authenticates independently with the selected account and instance transport settings.

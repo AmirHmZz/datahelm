@@ -1,7 +1,15 @@
 import { engines, EngineMark, type Engine } from "./Engines";
 import { useId, useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, KeyRound, Plus, Trash2 } from "lucide-react";
+import {
+  Ban,
+  Copy,
+  KeyRound,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
 import { api, connectionPath, type Connection } from "./api";
 import type { components } from "./api-types";
 import { Button } from "./components/ui/button";
@@ -21,6 +29,13 @@ export type TokenBinding = {
 };
 
 type DraftTarget = IssueTarget & { key: number };
+type ConfirmAction = "delete" | "regenerate" | "revoke";
+
+const actionLabels = {
+  delete: "Delete",
+  regenerate: "Regenerate",
+  revoke: "Revoke",
+};
 
 export default function McpAccess({
   connections,
@@ -37,12 +52,51 @@ export default function McpAccess({
     queryFn: () => api<Token[]>("/mcp/tokens"),
   });
   const [create, setCreate] = useState(false);
-  const [issued, setIssued] = useState<IssuedToken>();
-  const [revoke, setRevoke] = useState<Token>();
+  const [issued, setIssued] = useState<
+    IssuedToken & { regenerated?: boolean }
+  >();
+  const [editing, setEditing] = useState<Token>();
+  const [confirmation, setConfirmation] = useState<{
+    token: Token;
+    action: ConfirmAction;
+  }>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState("");
   const endpoint = new URL("/mcp", window.location.origin).href;
+
+  function confirm(token: Token, action: ConfirmAction) {
+    setError("");
+    setConfirmation({ token, action });
+  }
+
+  async function applyAction() {
+    if (!confirmation || busy) return;
+    const { token, action } = confirmation;
+    const path = `/mcp/tokens/${encodeURIComponent(token.id)}`;
+    setBusy(true);
+    setError("");
+    try {
+      if (action === "regenerate") {
+        const replacement = await api<IssuedToken>(
+          `${path}/regenerate`,
+          "POST",
+        );
+        setCopied("");
+        setIssued({ ...replacement, regenerated: true });
+      } else {
+        await (action === "delete"
+          ? api<void>(path, "DELETE")
+          : api<void>(`${path}/revoke`, "POST"));
+      }
+      setConfirmation(undefined);
+      await cache.invalidateQueries({ queryKey: ["mcp-tokens"] });
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   function closeIssue() {
     setCreate(false);
@@ -89,9 +143,9 @@ export default function McpAccess({
           {copied}
         </p>
       )}
-      {(error || tokens.error) && (
+      {tokens.error && (
         <p className="error" role="alert">
-          {error || tokens.error?.message}
+          {tokens.error.message}
         </p>
       )}
       <div className="card fleet-list">
@@ -168,19 +222,46 @@ export default function McpAccess({
                       </td>
                       <td>{new Date(token.expires_at).toLocaleString()}</td>
                       <td>
-                        {status === "Active" && (
+                        <div className="flex items-center justify-end gap-1">
                           <Button
                             variant="outline"
-                            size="sm"
-                            aria-label={`Revoke token for ${token.recipient}`}
-                            onClick={() => {
-                              setError("");
-                              setRevoke(token);
-                            }}
+                            size="icon"
+                            title="Edit database access"
+                            aria-label={`Edit token for ${token.recipient}`}
+                            onClick={() => setEditing(token)}
                           >
-                            Revoke
+                            <Pencil size={16} aria-hidden="true" />
                           </Button>
-                        )}
+                          <Button
+                            variant="outline"
+                            size="icon"
+                            title="Regenerate token"
+                            aria-label={`Regenerate token for ${token.recipient}`}
+                            onClick={() => confirm(token, "regenerate")}
+                          >
+                            <RefreshCw size={16} aria-hidden="true" />
+                          </Button>
+                          {status === "Active" && (
+                            <Button
+                              variant="outline"
+                              size="icon"
+                              title="Revoke token"
+                              aria-label={`Revoke token for ${token.recipient}`}
+                              onClick={() => confirm(token, "revoke")}
+                            >
+                              <Ban size={16} aria-hidden="true" />
+                            </Button>
+                          )}
+                          <Button
+                            variant="destructive"
+                            size="icon"
+                            title="Delete token"
+                            aria-label={`Delete token for ${token.recipient}`}
+                            onClick={() => confirm(token, "delete")}
+                          >
+                            <Trash2 size={16} aria-hidden="true" />
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -201,14 +282,25 @@ export default function McpAccess({
         )}
       </div>
       {(create || draft) && (
-        <IssueDialog
+        <TokenEditor
           connections={connections}
           binding={draft}
           onClose={closeIssue}
-          onIssued={(token) => {
+          onSaved={(token) => {
             closeIssue();
             setCopied("");
             setIssued(token);
+            void cache.invalidateQueries({ queryKey: ["mcp-tokens"] });
+          }}
+        />
+      )}
+      {editing && (
+        <TokenEditor
+          token={editing}
+          connections={connections}
+          onClose={() => setEditing(undefined)}
+          onSaved={() => {
+            setEditing(undefined);
             void cache.invalidateQueries({ queryKey: ["mcp-tokens"] });
           }}
         />
@@ -218,7 +310,9 @@ export default function McpAccess({
         onOpenChange={(open) => {
           if (!open) setIssued(undefined);
         }}
-        title="MCP token issued"
+        title={
+          issued?.regenerated ? "MCP token regenerated" : "MCP token issued"
+        }
         description="Copy this secret now. Datahelm only shows it once."
       >
         {issued && (
@@ -281,12 +375,20 @@ export default function McpAccess({
         )}
       </Dialog>
       <Dialog
-        open={!!revoke}
+        open={!!confirmation}
         onOpenChange={(open) => {
-          if (!open && !busy) setRevoke(undefined);
+          if (!open && !busy) setConfirmation(undefined);
         }}
-        title="Revoke MCP token?"
-        description={`The token issued for ${revoke?.recipient ?? ""} will stop authenticating immediately.`}
+        title={
+          confirmation ? `${actionLabels[confirmation.action]} MCP token?` : ""
+        }
+        description={
+          confirmation?.action === "regenerate"
+            ? `Create a new secret for ${confirmation.token.recipient} with the same database targets. The old secret stops working immediately. A revoked or expired token becomes active again.`
+            : confirmation?.action === "delete"
+              ? `Permanently remove the token issued for ${confirmation.token.recipient} and end its access.`
+              : `The token issued for ${confirmation?.token.recipient ?? ""} will stop authenticating immediately.`
+        }
       >
         {error && (
           <p className="error" role="alert">
@@ -297,32 +399,16 @@ export default function McpAccess({
           <Button
             variant="outline"
             disabled={busy}
-            onClick={() => setRevoke(undefined)}
+            onClick={() => setConfirmation(undefined)}
           >
             Cancel
           </Button>
           <Button
             variant="destructive"
             disabled={busy}
-            onClick={async () => {
-              if (!revoke) return;
-              setBusy(true);
-              setError("");
-              try {
-                await api(
-                  `/mcp/tokens/${encodeURIComponent(revoke.id)}/revoke`,
-                  "POST",
-                );
-                setRevoke(undefined);
-                await cache.invalidateQueries({ queryKey: ["mcp-tokens"] });
-              } catch (failure) {
-                setError((failure as Error).message);
-              } finally {
-                setBusy(false);
-              }
-            }}
+            onClick={() => void applyAction()}
           >
-            Revoke token
+            {confirmation && `${actionLabels[confirmation.action]} token`}
           </Button>
         </div>
       </Dialog>
@@ -330,16 +416,18 @@ export default function McpAccess({
   );
 }
 
-function IssueDialog({
+function TokenEditor({
   binding,
+  token,
   connections,
   onClose,
-  onIssued,
+  onSaved,
 }: {
   binding?: TokenBinding;
+  token?: Token;
   connections: Connection[];
   onClose: () => void;
-  onIssued: (token: IssuedToken) => void;
+  onSaved: (token?: IssuedToken) => void;
 }) {
   const initial: DraftTarget = {
     key: 0,
@@ -348,8 +436,12 @@ function IssueDialog({
     username: binding?.username ?? "",
     auth_database: binding?.auth_database ?? "admin",
   };
-  const nextKey = useRef(1);
-  const [targets, setTargets] = useState<DraftTarget[]>([initial]);
+  const nextKey = useRef(token?.targets.length || 1);
+  const [targets, setTargets] = useState<DraftTarget[]>(() =>
+    token?.targets.length
+      ? token.targets.map((target, key) => ({ ...target, key }))
+      : [initial],
+  );
   const [recipient, setRecipient] = useState("");
   const [expiry, setExpiry] = useState("30");
   const [busy, setBusy] = useState(false);
@@ -365,23 +457,32 @@ function IssueDialog({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (busy) return;
     setError("");
     setBusy(true);
-    const body: IssueToken = {
-      recipient,
-      targets: targets.map(
-        ({ instance_id, database, auth_database, username, password }) => ({
-          instance_id,
-          database,
-          auth_database,
-          username,
-          password,
-        }),
-      ),
-      expires_at: Date.now() + Number(expiry) * 86_400_000,
-    };
+    const selected = targets.map(
+      ({ instance_id, database, auth_database, username, password }) => ({
+        instance_id,
+        database,
+        auth_database,
+        username,
+        password,
+      }),
+    );
     try {
-      onIssued(await api<IssuedToken>("/mcp/tokens", "POST", body));
+      if (token) {
+        await api<Token>(`/mcp/tokens/${encodeURIComponent(token.id)}`, "PUT", {
+          targets: selected,
+        } satisfies components["schemas"]["EditToken"]);
+        onSaved();
+      } else {
+        const body: IssueToken = {
+          recipient,
+          targets: selected,
+          expires_at: Date.now() + Number(expiry) * 86_400_000,
+        };
+        onSaved(await api<IssuedToken>("/mcp/tokens", "POST", body));
+      }
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
@@ -396,20 +497,26 @@ function IssueDialog({
       onOpenChange={(open) => {
         if (!open && !busy) onClose();
       }}
-      title="Issue MCP token"
-      description="Each target uses the database account and grants you assign."
+      title={token ? "Edit MCP token" : "Issue MCP token"}
+      description={
+        token
+          ? `Choose which databases ${token.recipient} can access with this token.`
+          : "Each target uses the database account and grants you assign."
+      }
     >
       <form className="mcp-issue-form" onSubmit={(event) => void submit(event)}>
-        <label className="field">
-          <span>Recipient</span>
-          <input
-            required
-            autoComplete="off"
-            maxLength={200}
-            value={recipient}
-            onChange={(event) => setRecipient(event.target.value)}
-          />
-        </label>
+        {!token && (
+          <label className="field">
+            <span>Recipient</span>
+            <input
+              required
+              autoComplete="off"
+              maxLength={200}
+              value={recipient}
+              onChange={(event) => setRecipient(event.target.value)}
+            />
+          </label>
+        )}
         {targets.map((target, index) => (
           <TargetEditor
             key={target.key}
@@ -417,6 +524,7 @@ function IssueDialog({
             index={index}
             connections={connections}
             canRemove={targets.length > 1}
+            busy={busy}
             onChange={update}
             onRemove={() =>
               setTargets((current) =>
@@ -428,6 +536,7 @@ function IssueDialog({
         <Button
           type="button"
           variant="outline"
+          disabled={busy}
           onClick={() => {
             const key = nextKey.current++;
             setTargets((current) => [
@@ -444,21 +553,23 @@ function IssueDialog({
         >
           <Plus size={16} /> Add database target
         </Button>
-        <label className="field">
-          <span>Token lifetime</span>
-          <SelectControl
-            label="Token lifetime"
-            value={expiry}
-            onValueChange={setExpiry}
-            options={[
-              { value: "1", label: "1 day" },
-              { value: "7", label: "7 days" },
-              { value: "30", label: "30 days" },
-              { value: "90", label: "90 days" },
-              { value: "365", label: "1 year" },
-            ]}
-          />
-        </label>
+        {!token && (
+          <label className="field">
+            <span>Token lifetime</span>
+            <SelectControl
+              label="Token lifetime"
+              value={expiry}
+              onValueChange={setExpiry}
+              options={[
+                { value: "1", label: "1 day" },
+                { value: "7", label: "7 days" },
+                { value: "30", label: "30 days" },
+                { value: "90", label: "90 days" },
+                { value: "365", label: "1 year" },
+              ]}
+            />
+          </label>
+        )}
         {error && (
           <p className="error" role="alert">
             {error}
@@ -477,7 +588,13 @@ function IssueDialog({
             type="submit"
             disabled={busy || targets.some((target) => !target.instance_id)}
           >
-            {busy ? "Issuing…" : "Issue token"}
+            {token
+              ? busy
+                ? "Saving…"
+                : "Save changes"
+              : busy
+                ? "Issuing…"
+                : "Issue token"}
           </Button>
         </div>
       </form>
@@ -490,6 +607,7 @@ function TargetEditor({
   index,
   connections,
   canRemove,
+  busy,
   onChange,
   onRemove,
 }: {
@@ -497,6 +615,7 @@ function TargetEditor({
   index: number;
   connections: Connection[];
   canRemove: boolean;
+  busy: boolean;
   onChange: (index: number, target: DraftTarget) => void;
   onRemove: () => void;
 }) {
@@ -561,7 +680,7 @@ function TargetEditor({
   );
   const accountValue = JSON.stringify([target.username, target.auth_database]);
   return (
-    <fieldset className="card mcp-target-editor">
+    <fieldset className="card mcp-target-editor" disabled={busy}>
       <legend>Database target {index + 1}</legend>
       <div className="form-footer">
         {current && <EngineMark engine={engine} />}

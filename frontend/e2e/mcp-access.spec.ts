@@ -41,6 +41,7 @@ test("manage access from the fleet workspace on desktop and mobile", async ({
         roles: [
           { db: "mcp_browser", role: "read" },
           { db: "mcp_browser_reports", role: "read" },
+          { db: "mcp_browser_archive", role: "read" },
         ],
       },
     });
@@ -103,10 +104,10 @@ test("manage access from the fleet workspace on desktop and mobile", async ({
     const result = page.getByRole("dialog", { name: "MCP token issued" });
     await expect(result.getByLabel("Token secret")).toHaveValue(/^dhm_/);
     const secret = await result.getByLabel("Token secret").inputValue();
-    const rpc = (method: string, params = {}) =>
+    const rpc = (method: string, params = {}, bearer = secret) =>
       page.request.post("/mcp", {
         headers: {
-          Authorization: `Bearer ${secret}`,
+          Authorization: `Bearer ${bearer}`,
           Accept: "application/json, text/event-stream",
           "MCP-Protocol-Version": "2025-11-25",
         },
@@ -115,13 +116,23 @@ test("manage access from the fleet workspace on desktop and mobile", async ({
     expect((await (await rpc("tools/list")).json()).result.tools).toHaveLength(
       25,
     );
-    const discovery = await rpc("tools/call", {
-      name: "list-connections",
-      arguments: {},
-    });
-    expect(
-      (await discovery.json()).result.structuredContent.connections,
-    ).toEqual(
+    const listTargets = async (bearer = secret) => {
+      const discovery = await rpc(
+        "tools/call",
+        {
+          name: "list-connections",
+          arguments: {},
+        },
+        bearer,
+      );
+      expect(discovery.ok()).toBeTruthy();
+      return (await discovery.json()).result.structuredContent.connections as {
+        database: string;
+        connectionId: string;
+      }[];
+    };
+    const before = await listTargets();
+    expect(before).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ database: "mcp_browser" }),
         expect.objectContaining({ database: "mcp_browser_reports" }),
@@ -129,6 +140,59 @@ test("manage access from the fleet workspace on desktop and mobile", async ({
     );
     await result.getByRole("button", { name: "Done" }).click();
     await expect(page.getByLabel("Token secret")).toHaveCount(0);
+    await page
+      .getByRole("button", { name: `Edit token for ${recipient}` })
+      .click();
+    const edit = page.getByRole("dialog", { name: "Edit MCP token" });
+    const databaseInputs = edit.getByLabel("Database name");
+    const reports =
+      (await databaseInputs.first().inputValue()) === "mcp_browser_reports"
+        ? databaseInputs.first()
+        : databaseInputs.last();
+    await reports.fill("mcp_browser_archive");
+    await edit.getByRole("button", { name: "Save changes" }).click();
+    await expect(edit).toHaveCount(0);
+    const after = await listTargets();
+    expect(after.map((target) => target.database).sort()).toEqual([
+      "mcp_browser",
+      "mcp_browser_archive",
+    ]);
+    expect(after.find((target) => target.database === "mcp_browser")).toEqual(
+      before.find((target) => target.database === "mcp_browser"),
+    );
+    const removed = await rpc("tools/call", {
+      name: "disconnect",
+      arguments: {
+        connectionId: before.find(
+          (target) => target.database === "mcp_browser_reports",
+        )!.connectionId,
+      },
+    });
+    expect((await removed.json()).result.isError).toBe(true);
+
+    async function regenerate() {
+      await page
+        .getByRole("button", { name: `Regenerate token for ${recipient}` })
+        .click();
+      await page
+        .getByRole("dialog", { name: "Regenerate MCP token?" })
+        .getByRole("button", { name: "Regenerate token" })
+        .click();
+      const regenerated = page.getByRole("dialog", {
+        name: "MCP token regenerated",
+      });
+      await expect(regenerated.getByLabel("Token secret")).toHaveValue(/^dhm_/);
+      const replacement = await regenerated
+        .getByLabel("Token secret")
+        .inputValue();
+      await regenerated.getByRole("button", { name: "Done" }).click();
+      return replacement;
+    }
+
+    const rotated = await regenerate();
+    expect(rotated).not.toBe(secret);
+    expect((await rpc("tools/list")).status()).toBe(401);
+    expect(await listTargets(rotated)).toEqual(after);
     await page
       .getByRole("button", { name: `Revoke token for ${recipient}` })
       .click();
@@ -139,7 +203,19 @@ test("manage access from the fleet workspace on desktop and mobile", async ({
     await expect(
       page.getByRole("row").filter({ hasText: recipient }),
     ).toContainText("Revoked");
-    expect((await rpc("tools/list")).status()).toBe(401);
+    expect((await rpc("tools/list", {}, rotated)).status()).toBe(401);
+    const reactivated = await regenerate();
+    expect(await listTargets(reactivated)).toEqual(after);
+    await page
+      .getByRole("button", { name: `Delete token for ${recipient}` })
+      .click();
+    const deletion = page.getByRole("dialog", { name: "Delete MCP token?" });
+    await deletion.getByRole("button", { name: "Delete token" }).click();
+    await expect(deletion).toHaveCount(0);
+    await expect(
+      page.getByRole("row").filter({ hasText: recipient }),
+    ).toHaveCount(0);
+    expect((await rpc("tools/list", {}, reactivated)).status()).toBe(401);
   } finally {
     await page.request.delete(users, {
       headers,

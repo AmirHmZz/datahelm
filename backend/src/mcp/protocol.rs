@@ -96,6 +96,10 @@ impl ServerHandler for DatabaseMcp {
         context.peer.set_peer_info(request.clone());
         let mut info = self.negotiate_initialize(&request)?;
         let token = request_token(&context)?;
+        let _guard = self.0.mcp.changes.read().await;
+        self.ensure_active(token)
+            .await
+            .map_err(|error| ErrorData::internal_error(error, None))?;
         let targets = load_targets(&self.0.store, &token.id)
             .await
             .map_err(|error| ErrorData::internal_error(error, None))?;
@@ -127,6 +131,10 @@ impl ServerHandler for DatabaseMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let token = request_token(&context)?;
+        let _guard = self.0.mcp.changes.read().await;
+        self.ensure_active(token)
+            .await
+            .map_err(|error| ErrorData::internal_error(error, None))?;
         let targets = load_targets(&self.0.store, &token.id)
             .await
             .map_err(|error| ErrorData::internal_error(error, None))?;
@@ -172,6 +180,10 @@ impl ServerHandler for DatabaseMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let token = request_token(&context)?;
+        let _guard = self.0.mcp.changes.read().await;
+        self.ensure_active(token)
+            .await
+            .map_err(|_| ErrorData::resource_not_found("Export not found or expired", None))?;
         let id = request.uri.strip_prefix(EXPORT_SCHEME).unwrap_or_default();
         let mut exports = self.0.mcp.exports.lock().await;
         exports.retain(|_, export| export.expires_at > now());
@@ -241,9 +253,10 @@ impl ServerHandler for DatabaseMcp {
 impl DatabaseMcp {
     async fn ensure_active(&self, token: &Token) -> Result<(), String> {
         let active: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM mcp_tokens WHERE id=? AND revoked_at IS NULL AND expires_at>?)",
+            "SELECT EXISTS(SELECT 1 FROM mcp_tokens WHERE id=? AND token_hash=? AND revoked_at IS NULL AND expires_at>?)",
         )
         .bind(&token.id)
+        .bind(&token.token_hash)
         .bind(now())
         .fetch_one(&self.0.store.pool)
         .await
@@ -252,6 +265,23 @@ impl DatabaseMcp {
             Ok(())
         } else {
             Err("This MCP token is no longer active".into())
+        }
+    }
+
+    async fn ensure_target(&self, token: &Token, target: &Target) -> Result<(), String> {
+        self.ensure_active(token).await?;
+        let available: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM mcp_token_targets WHERE token_id=? AND id=?)",
+        )
+        .bind(&token.id)
+        .bind(&target.id)
+        .fetch_one(&self.0.store.pool)
+        .await
+        .map_err(super::storage)?;
+        if available {
+            Ok(())
+        } else {
+            Err("This database target is no longer assigned to the token".into())
         }
     }
 
@@ -339,7 +369,7 @@ impl DatabaseMcp {
         };
         if name == "connect" {
             let _guard = runtime.changes.read().await;
-            self.ensure_active(token).await?;
+            self.ensure_target(token, target).await?;
             runtime.disconnected.lock().await.remove(&key);
             return Ok(json!({"connectionId": target.id, "database": target.database_name}));
         }
@@ -350,7 +380,7 @@ impl DatabaseMcp {
         };
 
         let _guard = runtime.changes.read().await;
-        self.ensure_active(token).await?;
+        self.ensure_target(token, target).await?;
         let id = Uuid::new_v4().to_string();
         let expires_at = token.expires_at.min(now() + 300_000);
         let text =
