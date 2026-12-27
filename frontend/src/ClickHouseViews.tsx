@@ -4,10 +4,17 @@ import {
   Activity,
   ArrowDownToLine,
   ArrowUpFromLine,
+  CheckCircle2,
   HardDrive,
   ListFilter,
 } from "lucide-react";
 import { Chart } from "./components/Telemetry";
+import {
+  OverviewDetails,
+  OverviewHistory,
+  OverviewPanel,
+  OverviewSummary,
+} from "./components/InstanceOverview";
 import { api, connectionPath, type Connection, type Metric } from "./api";
 import { chApi, useCH, type CH } from "./clickhouse-api";
 import { Panel, Grid, Result } from "./ClickHouseUI";
@@ -17,6 +24,13 @@ import { SelectControl } from "./components/ui/select";
 import { Dialog } from "./components/ui/dialog";
 import { formatBytes, formatNumber } from "./lib/utils";
 import { ErrorBox, Empty } from "./App";
+
+const scopeNotice = (
+  <p className="notice">
+    Connected server only · SQL-managed access · No ON CLUSTER.
+    Server-configured replication may propagate access changes.
+  </p>
+);
 
 export default function ClickHouseViews({
   connection,
@@ -32,10 +46,7 @@ export default function ClickHouseViews({
   const id = connection.id;
   return (
     <>
-      <p className="notice">
-        Connected server only · SQL-managed access · No ON CLUSTER.
-        Server-configured replication may propagate access changes.
-      </p>
+      {page !== "overview" && scopeNotice}
       {page === "overview" && (
         <Overview connection={connection} capabilities={capabilities} />
       )}
@@ -59,6 +70,14 @@ export default function ClickHouseViews({
 function formatRate(value?: number | null) {
   return value == null ? "—" : `${formatBytes(value)}/s`;
 }
+
+const clickHouseMetrics = [
+  { value: "queries_per_second", label: "Queries / second" },
+  { value: "active_queries", label: "Active queries" },
+  { value: "memory_bytes", label: "Memory" },
+  { value: "read_bytes_per_second", label: "Disk reads / second" },
+  { value: "written_bytes_per_second", label: "Disk writes / second" },
+];
 
 function Overview({
   connection,
@@ -99,94 +118,76 @@ function Overview({
           : (r.clickhouse?.[series as keyof CH<"ClickHouseMetric">] ?? null),
     })) || [];
   return (
-    <>
+    <div className="instance-overview" data-engine="clickhouse">
+      <OverviewSummary
+        engine="clickhouse"
+        monitoring={!!connection.config.monitoring}
+        busy={latest.isPending}
+        metrics={[
+          {
+            icon: HardDrive,
+            label: "Memory tracking",
+            value: formatBytes(m?.memory_bytes),
+          },
+          {
+            icon: ListFilter,
+            label: "Active queries",
+            value: formatNumber(m?.clickhouse?.active_queries),
+          },
+          {
+            icon: Activity,
+            label: "Queries / second",
+            value: formatNumber(m?.clickhouse?.queries_per_second),
+          },
+          {
+            icon: ArrowDownToLine,
+            label: "Disk read / second",
+            value: formatRate(m?.clickhouse?.read_bytes_per_second),
+          },
+          {
+            icon: ArrowUpFromLine,
+            label: "Disk write / second",
+            value: formatRate(m?.clickhouse?.written_bytes_per_second),
+          },
+        ]}
+      />
       <ErrorBox error={latest.error || history.error || m?.error} />
-      {!connection.config.monitoring && (
-        <p className="notice">Monitoring is disabled for this connection.</p>
-      )}
       {m && Date.now() - m.timestamp > 30000 && (
         <p className="notice">
           The last sample is stale. Waiting for monitoring to recover.
         </p>
       )}
-      <div className="stats-grid clickhouse-stats">
-        {[
-          {
-            icon: HardDrive,
-            title: "Memory tracking",
-            value: formatBytes(m?.memory_bytes),
-          },
-          {
-            icon: ListFilter,
-            title: "Active queries",
-            value: formatNumber(m?.clickhouse?.active_queries),
-          },
-          {
-            icon: Activity,
-            title: "Queries / second",
-            value: formatNumber(m?.clickhouse?.queries_per_second),
-          },
-          {
-            icon: ArrowDownToLine,
-            title: "Disk read / second",
-            value: formatRate(m?.clickhouse?.read_bytes_per_second),
-          },
-          {
-            icon: ArrowUpFromLine,
-            title: "Disk write / second",
-            value: formatRate(m?.clickhouse?.written_bytes_per_second),
-          },
-        ].map(({ icon: Icon, title, value }) => (
-          <div className="card stat" key={title}>
-            <p className="stat-label">
-              {title}
-              <Icon size={15} />
-            </p>
-            <p className="stat-value">{value}</p>
-          </div>
-        ))}
-      </div>
-      <Panel
+      <OverviewHistory
         title="Server history"
-        action={
-          <div className="history-controls">
-            <SelectControl
-              label="Metric"
-              value={series}
-              onValueChange={setSeries}
-              options={[
-                { value: "queries_per_second", label: "Queries / second" },
-                { value: "active_queries", label: "Active queries" },
-                { value: "memory_bytes", label: "Memory" },
-                {
-                  value: "read_bytes_per_second",
-                  label: "Disk reads / second",
-                },
-                {
-                  value: "written_bytes_per_second",
-                  label: "Disk writes / second",
-                },
-              ]}
-            />
-            <SelectControl
-              label="Time range"
-              value={range}
-              onValueChange={setRange}
-              options={[
-                { value: "1800000", label: "30 minutes" },
-                { value: "21600000", label: "6 hours" },
-                { value: "86400000", label: "24 hours" },
-                { value: "604800000", label: "7 days" },
-              ]}
-            />
-          </div>
+        range={range}
+        onRangeChange={setRange}
+        metric={{
+          value: series,
+          onChange: setSeries,
+          options: clickHouseMetrics,
+        }}
+        busy={history.isPending}
+        details={
+          <OverviewDetails
+            title="Server details"
+            readings={[
+              { label: "Server", value: capabilities?.source || "Unavailable" },
+              {
+                label: "Version",
+                value: capabilities?.server_version || "Unavailable",
+              },
+            ]}
+          />
         }
       >
         {data.some((r) => r.value != null) ? (
           <Chart
             data={data}
             field="value"
-            label={series.replaceAll("_", " ")}
+            label={
+              clickHouseMetrics.find((metric) => metric.value === series)?.label
+            }
+            color="var(--overview-accent)"
             format={series.includes("bytes") ? formatBytes : formatNumber}
           />
         ) : (
@@ -195,17 +196,10 @@ function Overview({
             description="Rate charts need two successful samples. Missing permissions and outages appear as gaps."
           />
         )}
-        <div className="server-meta">
-          <span>
-            Server <code>{capabilities?.source || "Unavailable"}</code>
-          </span>
-          <span>
-            Version <code>{capabilities?.server_version || "Unavailable"}</code>
-          </span>
-        </div>
-      </Panel>
+      </OverviewHistory>
+      {scopeNotice}
       {capabilities && (
-        <Panel title="Available features">
+        <OverviewPanel title="Available features" icon={CheckCircle2}>
           <Grid
             rows={Object.entries(capabilities.features)}
             columns={[
@@ -217,9 +211,9 @@ function Overview({
               },
             ]}
           />
-        </Panel>
+        </OverviewPanel>
       )}
-    </>
+    </div>
   );
 }
 function Catalog({

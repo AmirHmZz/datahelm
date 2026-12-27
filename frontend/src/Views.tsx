@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   ArrowDownToLine,
+  BarChart3,
   Database,
   HardDrive,
   Network,
@@ -21,6 +22,12 @@ import {
   Square,
 } from "lucide-react";
 import { Chart } from "./components/Telemetry";
+import {
+  OverviewDetails,
+  OverviewHistory,
+  OverviewPanel,
+  OverviewSummary,
+} from "./components/InstanceOverview";
 import { api, connectionPath, type Connection, type Metric } from "./api";
 import { Button } from "./components/ui/button";
 import { Dialog } from "./components/ui/dialog";
@@ -106,98 +113,121 @@ export function Overview({
     memory_mb: m.memory_bytes == null ? null : m.memory_bytes / 1048576,
   }));
   return (
-    <>
-      <div className="stats-grid">
-        {[
-          [
-            Network,
-            "Active connections",
-            formatNumber(latest?.connections),
-            "Current server connections",
-          ],
-          [
-            Activity,
-            "Operations / second",
-            formatNumber(latest?.ops_per_second),
-            "Calculated from server counters",
-          ],
-          [
-            HardDrive,
-            "Resident memory",
-            formatBytes(latest?.memory_bytes),
-            "Memory used by MongoDB",
-          ],
-          [
-            GitBranch,
-            "Replication lag",
-            latest?.replication_lag_seconds == null
-              ? "—"
-              : `${formatNumber(latest.replication_lag_seconds)} s`,
-            "Largest healthy secondary lag",
-          ],
-        ].map(([Icon, label, value, description]) => {
-          const I = Icon as typeof Activity;
-          return (
-            <div className="card stat" key={label as string}>
-              <div className="stat-label">
-                {label as string}
-                <I size={15} />
-              </div>
-              <div className="stat-value">{value as string}</div>
-              <div className="stat-meta">{description as string}</div>
-            </div>
-          );
-        })}
-      </div>
+    <div className="instance-overview" data-engine="mongodb">
+      <OverviewSummary
+        engine="mongodb"
+        monitoring={!!connection.config.monitoring}
+        busy={live.isPending}
+        metrics={[
+          {
+            icon: Network,
+            label: "Active connections",
+            value: formatNumber(latest?.connections),
+          },
+          {
+            icon: Activity,
+            label: "Operations / second",
+            value: formatNumber(latest?.ops_per_second),
+            description: "Calculated from server counters",
+          },
+          {
+            icon: HardDrive,
+            label: "Resident memory",
+            value: formatBytes(latest?.memory_bytes),
+          },
+          {
+            icon: GitBranch,
+            label: "Replication lag",
+            value:
+              latest?.replication_lag_seconds == null
+                ? "—"
+                : `${formatNumber(latest.replication_lag_seconds)} s`,
+            description: "Largest healthy secondary lag",
+          },
+        ]}
+      />
       <ErrorBox error={metrics.error || live.error} />
       {stale && (
         <div className="notice">
           The last sample is stale. Waiting for the next successful collection.
         </div>
       )}
-      <div className="flex items-center justify-between mb-4">
-        <div className="flex gap-2 items-center">
-          <span
-            className={`status-dot ${connection.config.monitoring ? "connected" : ""}`}
+      <OverviewHistory
+        title="Operation throughput"
+        description="Operations per second"
+        rangeLabel="Metrics time range"
+        range={range}
+        onRangeChange={(value) => setRange(Number(value))}
+        busy={metrics.isPending}
+        details={
+          <OverviewDetails
+            title="Instance details"
+            readings={[
+              {
+                label: "Server type",
+                value:
+                  capabilities?.hello?.msg === "isdbgrid"
+                    ? "Sharded router"
+                    : capabilities?.hello?.setName
+                      ? "Replica set"
+                      : capabilities
+                        ? "Standalone"
+                        : "Detecting…",
+              },
+              {
+                label: "Replica set",
+                value: capabilities?.hello?.setName || "—",
+              },
+              {
+                label: "MongoDB version",
+                value: capabilities?.server_version || "Unavailable",
+              },
+              { label: "Connected node", value: latest?.source || "—" },
+              {
+                label: "Connection latency",
+                value:
+                  connection.latency_ms != null
+                    ? `${connection.latency_ms} ms`
+                    : "—",
+              },
+              {
+                label: "Authentication",
+                value: capabilities?.authentication?.mechanism || "—",
+              },
+              {
+                label: "TLS transport",
+                value: connection.config.tls.enabled
+                  ? "Enabled"
+                  : connection.config.mode === "uri"
+                    ? "Defined by saved URI"
+                    : "Disabled",
+              },
+              {
+                label: "SSH tunnel",
+                value: connection.config.ssh.enabled ? "Enabled" : "Disabled",
+              },
+            ]}
           />
-          <span className="text-xs text-muted-foreground">
-            {connection.config.monitoring
-              ? "Live telemetry"
-              : "Monitoring paused"}
-          </span>
-        </div>
-        <SelectControl
-          label="Metrics time range"
-          value={range}
-          onValueChange={(value) => setRange(Number(value))}
-          className="!w-auto !py-1.5 text-xs"
-          options={[
-            { value: 1800000, label: "Last 30 minutes" },
-            { value: 21600000, label: "Last 6 hours" },
-            { value: 86400000, label: "Last 24 hours" },
-            { value: 604800000, label: "Last 7 days" },
-          ]}
-        />
-      </div>
-      <div className="chart-grid">
-        <Card
-          title="Operation throughput"
-          description="Operations per second across the selected time range"
-          action={<span className="badge green">OPS / SEC</span>}
-        >
-          {data.length ? (
-            <Chart data={charts} field="ops_per_second" />
-          ) : (
-            <Empty
-              title="Waiting for telemetry"
-              description="Charts populate after two successful samples. Monitoring runs on the server even while this page is closed."
-            />
-          )}
-        </Card>
-        <Card
+        }
+      >
+        {data.length ? (
+          <Chart
+            data={charts}
+            field="ops_per_second"
+            color="var(--overview-accent)"
+          />
+        ) : (
+          <Empty
+            title="Waiting for telemetry"
+            description="Charts populate after two successful samples. Monitoring runs on the server even while this page is closed."
+          />
+        )}
+      </OverviewHistory>
+      <div className="overview-chart-grid">
+        <OverviewPanel
           title="Memory usage"
-          description="Resident memory · megabytes"
-          action={<HardDrive size={14} className="text-muted-foreground" />}
+          description="Resident memory in megabytes"
+          icon={HardDrive}
         >
           {data.length ? (
             <Chart
@@ -211,81 +241,30 @@ export function Overview({
               description="Memory values appear when serverStatus is permitted for this connection."
             />
           )}
-        </Card>
-      </div>
-      <div className="chart-grid">
-        <Card
+        </OverviewPanel>
+        <OverviewPanel
           title="Connection activity"
           description="Open connections over time"
+          icon={Network}
         >
           {data.length ? (
-            <Chart data={charts} field="connections" />
+            <Chart
+              data={charts}
+              field="connections"
+              color="var(--overview-accent)"
+            />
           ) : (
             <Empty
               title="No connection samples"
               description="The next successful server check will appear here."
             />
           )}
-        </Card>
-        <Card
-          title="Instance details"
-          description="Connection and topology information"
-        >
-          <div className="p-5">
-            {[
-              [
-                "Server type",
-                capabilities?.hello?.msg === "isdbgrid"
-                  ? "Sharded router"
-                  : capabilities?.hello?.setName
-                    ? "Replica set"
-                    : capabilities
-                      ? "Standalone"
-                      : "Detecting…",
-              ],
-              ["Replica set", capabilities?.hello?.setName || "—"],
-              [
-                "MongoDB version",
-                capabilities?.server_version || "Unavailable",
-              ],
-              ["Connected node", latest?.source || "—"],
-              [
-                "Connection latency",
-                connection.latency_ms != null
-                  ? `${connection.latency_ms} ms`
-                  : "—",
-              ],
-              [
-                "Authentication",
-                capabilities?.authentication?.mechanism || "—",
-              ],
-              [
-                "TLS transport",
-                connection.config.tls.enabled
-                  ? "Enabled"
-                  : connection.config.mode === "uri"
-                    ? "Defined by saved URI"
-                    : "Disabled",
-              ],
-              [
-                "SSH tunnel",
-                connection.config.ssh.enabled ? "Enabled" : "Disabled",
-              ],
-            ].map(([label, value]) => (
-              <div
-                className="flex justify-between gap-4 py-3 border-b border-border last:border-0 text-xs"
-                key={label}
-              >
-                <span className="text-muted-foreground">{label}</span>
-                <span className="mono text-right break-all">{value}</span>
-              </div>
-            ))}
-          </div>
-        </Card>
+        </OverviewPanel>
       </div>
-      <Card
+      <OverviewPanel
         title="Operation counters"
         description="Latest server counters and calculated rates"
+        icon={BarChart3}
       >
         <div className="table-wrap">
           <table>
@@ -318,8 +297,8 @@ export function Overview({
             </tbody>
           </table>
         </div>
-      </Card>
-    </>
+      </OverviewPanel>
+    </div>
   );
 }
 export function Catalog({ id }: { id: string }) {
