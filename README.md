@@ -89,7 +89,7 @@ The database selector changes the database for catalog views, privileges, operat
 
 ## MCP access
 
-Open **MCP Access** and select an instance, recipient, account, database and expiry. Tokens are shown once and expire after 30 days by default. Existing MongoDB tokens remain valid after upgrading. The API uses `auth_database` for MongoDB's authentication database or the SQL account's default database.
+Open **MCP Access** and select a recipient, one or more database targets, and an expiry. One token can mix MongoDB, PostgreSQL, and ClickHouse targets, each with its own instance, database, and account. Tokens are shown once and expire after 30 days by default. The first startup with this token model deletes previously issued MCP tokens. Saved encrypted database credentials remain available for issuing new tokens.
 
 Use Streamable HTTP with a client configuration like the following. Substitute the host and use the client's secret storage for the bearer token.
 
@@ -100,23 +100,25 @@ Use Streamable HTTP with a client configuration like the following. Substitute t
 }
 ```
 
+Call `list-connections` to discover the token's targets. Include the returned `connectionId` in every database tool call, for example `list_tables` with `{"connectionId":"<target-id>"}`. The ID selects the connection database and credential. Native database grants govern what a statement or command can access, including any cross-database references the engine allows. Use accounts with grants limited to the intended resources.
+
 ### PostgreSQL and ClickHouse
 
-Enroll a password-authenticated login on the selected instance. The database account determines access, including **writes and destructive statements**. Use a dedicated read-only account for clients that only need reads. The default database is a starting point. Tools accept an optional `database` argument for other databases accessible to the same account. Each SQL call authenticates independently with the assigned account and instance transport settings. Session changes do not persist across calls.
+Enroll a password-authenticated login on each selected instance. The database account determines access, including **writes and destructive statements**. Use a dedicated read-only account for clients that only need reads. Each database target supplies its own database and account. Every database tool call must include the target ID returned by `list-connections`. Each SQL call authenticates independently with the selected account and instance transport settings.
 
-- Both engines expose `connect`, `disconnect`, `list_databases`, `list_tables`, `describe_table`, `list_roles`, `list_privileges`, `execute_sql`, `explain_query`, `server_status`, `active_queries`, `replication_status` and `export`.
+- Both engines expose `connect`, `disconnect`, `list_databases`, `list_tables`, `describe_table`, `list_roles`, `list_privileges`, `execute_sql`, `explain_query`, `server_status`, `active_queries`, `replication_status` and `export_sql`.
 - PostgreSQL adds `list_schemas`, `list_indexes`, `list_functions` and `query_statistics`. PostgreSQL SQL results use text values and JSON nulls.
 - ClickHouse adds `list_columns`, `list_users` and `query_history`. Omit explicit FORMAT clauses so Datahelm can decode JSON.
 - Supply `table` and, for PostgreSQL, optional `schema` to describe a table. Supply `sql` for execution, explanations and exports. Results are limited to 1,000 rows and 1 MiB. Check the database before retrying a timed-out or oversized write. Exports expire after five minutes or at token expiry, whichever is earlier.
-- Revocation, instance removal or retargeting and account deletion through the dashboard disable affected tokens. After an external credential change, enter the current password during token enrollment.
+- Revocation disables the complete token and all its targets. Instance removal or retargeting and account deletion through the dashboard disable affected tokens. After an external credential change, enter the current password during token enrollment.
 
 ### MongoDB MCP access
 
-Open **MCP Access** to issue a token for a named recipient. Select a saved MongoDB instance and a SCRAM user on that instance. Datahelm encrypts passwords entered when creating or changing MongoDB users. For an existing user, enter their current password once during issuance. Datahelm reuses the instance's SSH, TLS, and topology settings and authenticates separately as the selected user.
+Open **MCP Access** to issue a token for a named recipient. Add one or more database targets and select a saved MongoDB instance, database, and SCRAM user for each target. Datahelm encrypts passwords entered when creating or changing MongoDB users. For an existing user, enter their current password once during issuance. Datahelm reuses the instance's SSH, TLS, and topology settings and authenticates separately as the selected user.
 
-Configure the client for **Streamable HTTP** at `https://your-datahelm-host/mcp` with the header `Authorization: Bearer <token>`. Use the same public host as `DATAHELM_ORIGIN`. Datahelm displays the secret once, and the admin can revoke it from MCP Access. Tokens default to 30 days. A token can exercise all MongoDB privileges granted to its bound user, including writes and destructive operations. Grant the MongoDB user only the permissions intended for its clients.
+Configure the client for **Streamable HTTP** at `https://your-datahelm-host/mcp` with the header `Authorization: Bearer <token>`. Use the same public host as `DATAHELM_ORIGIN`. Datahelm displays the secret once, and the admin can revoke it from MCP Access. Tokens default to 30 days. A token can exercise the privileges granted to each selected MongoDB user, including writes and destructive operations. Grant each MongoDB user only the permissions intended for its target.
 
-The endpoint provides the [25 self-managed MongoDB database tools](https://github.com/mongodb-js/mongodb-mcp-server#mongodb-database-tools). The preconfigured connection is scoped to the token. After calling `disconnect`, call `connect` to resume database operations. Query responses and exports are bounded; `export` returns a token-scoped resource that expires after five minutes or at token expiry, whichever is sooner. Instance removal or retargeting and managed user deletion disable affected access. A password change outside Datahelm requires entering the current password in MCP Access once the saved credential stops working.
+The endpoint provides the [25 self-managed MongoDB database tools](https://github.com/mongodb-js/mongodb-mcp-server#mongodb-database-tools) together with the SQL tools for any PostgreSQL or ClickHouse targets in the token. Call `list-connections` to discover target IDs, then include one `connectionId` in every database operation. The selected target supplies the database and cannot be replaced by a free-form database argument. After calling `disconnect`, call `connect` with that target ID to resume operations. Query responses and exports are bounded. `export` returns a token-scoped resource that expires after five minutes or at token expiry, whichever is sooner. Instance removal or retargeting and managed user deletion disable affected access. A password change outside Datahelm requires entering the current password in MCP Access once the saved credential stops working.
 
 ### Copy a MongoDB database
 

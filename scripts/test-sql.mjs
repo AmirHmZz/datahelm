@@ -29,6 +29,7 @@ const password = "datahelm-test-only",
   initial = "sql-fixture-admin-password",
   admin = randomUUID();
 let app, cookie, csrf;
+const targetIds = new Map();
 async function api(path, method = "GET", body, status = 200) {
   const result = await fetch(base + "/api/v1" + path, {
     method,
@@ -67,7 +68,11 @@ async function rpc(secret, method, params = {}, status = 200) {
   return await response.json();
 }
 async function call(secret, name, args = {}, fail = false) {
-  const response = await rpc(secret, "tools/call", { name, arguments: args });
+  const target = targetIds.get(secret);
+  const argumentsForTool = target && name !== "list-connections"
+    ? { connectionId: target, ...args }
+    : args;
+  const response = await rpc(secret, "tools/call", { name, arguments: argumentsForTool });
   assert(!response.error, JSON.stringify(response.error));
   assert.equal(
     !!response.result.isError,
@@ -121,23 +126,31 @@ async function test(engine) {
     config: saved.config,
     saved_id: id,
   });
-  const issue = (user) =>
-    api(
+  const target = (user, selectedDatabase = database) => ({
+    username: user,
+    instance_id: id,
+    auth_database: database,
+    database: selectedDatabase,
+    password,
+  });
+  const issue = async (user) => {
+    const issued = await api(
       "/mcp/tokens",
       "POST",
       {
-        username: user,
-        instance_id: id,
         recipient: "integration",
-        auth_database: database,
-        password,
+        targets: [target(user)],
       },
       201,
     );
+    targetIds.set(issued.secret, issued.token.targets[0].id);
+    return issued;
+  };
   const writer = await issue(username),
     token = writer.secret;
   const sql = (sql) => call(token, "execute_sql", { sql });
   await sql("CREATE DATABASE other");
+  const mixedPassword = "datahelm-mixed-fixture-only";
   await sql(
     pg
       ? "CREATE TABLE records (id int PRIMARY KEY)"
@@ -149,6 +162,8 @@ async function test(engine) {
  await sql("SELECT * FROM pg_create_physical_replication_slot('fixture_slot')");
  assert((await api(path+"/postgresql?view=slots")).some(slot=>slot.slot_name==="fixture_slot"));
  const running=call(token,"execute_sql",{sql:"SELECT pg_sleep(12) AS datahelm_fixture"},true);
+ // Observe early rejection while the fixture looks up the running query.
+ void running.catch(() => {});
  let session;
  for(let i=0;i<30&&!session;i++){
  await delay(150);session=(await api(path+"/postgresql?view=activity")).find(row=>row.query==="SELECT pg_sleep(12) AS datahelm_fixture");}
@@ -232,21 +247,23 @@ async function test(engine) {
       "CREATE USER reader IDENTIFIED WITH bcrypt_password BY 'datahelm-test-only'",
     );
     await sql("GRANT SELECT ON default.records TO reader");
+    await sql(`CREATE USER mcp_mixed_reader IDENTIFIED WITH bcrypt_password BY '${mixedPassword}'`);
+    await sql("GRANT SELECT ON other.* TO mcp_mixed_reader");
     await sql("SYSTEM FLUSH LOGS query_log");
   }
   const reader = (await issue("reader")).secret;
   const list = (await rpc(token, "tools/list")).result.tools;
-  assert.equal(list.length, pg ? 17 : 16);
+  assert.equal(list.length, pg ? 18 : 17);
   for (const { name } of list) {
     if (["connect", "disconnect"].includes(name)) continue;
     const args =
       name === "describe_table"
         ? { table: "records" }
-        : ["export", "execute_sql", "explain_query"].includes(name)
+        : ["export_sql", "execute_sql", "explain_query"].includes(name)
           ? { sql: "SELECT * FROM records" }
           : {};
     const value = await call(token, name, args);
-    if (name === "export") {
+    if (name === "export_sql") {
       assert.equal(value.documentCount, 1);
       assert((await rpc(token, "resources/read", { uri: value.uri })).result);
       assert((await rpc(reader, "resources/read", { uri: value.uri })).error);
@@ -266,16 +283,8 @@ async function test(engine) {
     { sql: "INSERT INTO records VALUES (2)" },
     true,
   );
-  await call(token, "list_tables", { database: "other" });
-  if (pg) await call(reader, "list_tables", { database: "other" }, true);
-  assert(
-    (
-      await rpc(token, "tools/call", {
-        name: pg ? "query_history" : "query_statistics",
-        arguments: {},
-      })
-    ).error,
-  );
+  await call(token, "list_tables", { database: "other" }, true);
+  await call(token, pg ? "query_history" : "query_statistics", {}, true);
   if (pg) {
     const change = (body) =>
       api(path + "/postgresql?database=postgres", "POST", body);
@@ -322,6 +331,12 @@ async function test(engine) {
     );
   }
   console.log(engine + " administration and MCP passed");
+  return [
+    pg
+      ? { ...target(username, "other"), password: undefined }
+      : { ...target("mcp_mixed_reader", "other"), password: mixedPassword },
+    target(username),
+  ];
 }
 try {
   compose("up", "-d", "--wait",...(native?[]:["--build"]));
@@ -354,8 +369,23 @@ try {
     current_password: initial,
     new_password: admin,
   });
-  await test("postgresql");
-  await test("clickhouse");
+  const postgresTargets = await test("postgresql");
+  const clickhouseTargets = await test("clickhouse");
+  const mixed = await api("/mcp/tokens", "POST", {
+    recipient: "Mixed engines",
+    targets: [...postgresTargets, ...clickhouseTargets],
+  }, 201);
+  const discovered = await call(mixed.secret, "list-connections");
+  assert.equal(discovered.connections.length, 4);
+  for (const { connectionId, engine, database, username } of discovered.connections) {
+    const sql = engine === "postgresql"
+      ? "SELECT current_database() AS database, current_user AS username"
+      : "SELECT currentDatabase() AS database, currentUser() AS username";
+    const result = await call(mixed.secret, "execute_sql", { connectionId, sql });
+    assert.deepEqual(result.rows[0], { database, username });
+  }
+  await api("/mcp/tokens/" + mixed.token.id + "/revoke", "POST", {}, 204);
+  await rpc(mixed.secret, "tools/list", {}, 401);
   if (process.argv.includes("--browser")) {
     const file = resolve(dir, "password");
     writeFileSync(file, admin);

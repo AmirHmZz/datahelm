@@ -26,11 +26,19 @@ CREATE TABLE IF NOT EXISTS mcp_tokens (
     id TEXT PRIMARY KEY,
     token_hash TEXT NOT NULL UNIQUE,
     recipient TEXT NOT NULL,
-    instance_id TEXT NOT NULL,
-    auth_database TEXT NOT NULL,
-    username TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
     revoked_at INTEGER
 );
-CREATE INDEX IF NOT EXISTS mcp_binding ON mcp_tokens(instance_id, auth_database, username);
+CREATE TABLE IF NOT EXISTS mcp_token_targets (
+    id TEXT PRIMARY KEY,
+    token_id TEXT NOT NULL,
+    engine TEXT NOT NULL,
+    instance_id TEXT NOT NULL,
+    database_name TEXT NOT NULL,
+    auth_database TEXT NOT NULL,
+    username TEXT NOT NULL,
+    FOREIGN KEY(token_id) REFERENCES mcp_tokens(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS mcp_token_targets_token ON mcp_token_targets(token_id);
+CREATE INDEX IF NOT EXISTS mcp_token_targets_binding ON mcp_token_targets(instance_id, auth_database, username);

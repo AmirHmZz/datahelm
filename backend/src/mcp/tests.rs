@@ -77,10 +77,11 @@ async fn rpc(app: &Router, token: &str, method: &str, params: Value) -> (StatusC
 
 async fn fake_token(store: &Store, expires: i64, revoked: Option<i64>) -> String {
     let secret = format!("{TOKEN_PREFIX}{}", random_token());
+    let token_id = Uuid::new_v4().to_string();
     sqlx::query(
-        "INSERT INTO mcp_tokens VALUES(?,?, 'test','instance','admin','database_user',?,?,?,'mongodb')",
+        "INSERT INTO mcp_tokens(id,token_hash,recipient,created_at,expires_at,revoked_at) VALUES(?,?,'test',?,?,?)",
     )
-    .bind(Uuid::new_v4().to_string())
+    .bind(&token_id)
     .bind(hash(&secret))
     .bind(now())
     .bind(expires)
@@ -88,6 +89,17 @@ async fn fake_token(store: &Store, expires: i64, revoked: Option<i64>) -> String
     .execute(&store.pool)
     .await
     .unwrap();
+    sqlx::query("INSERT INTO mcp_token_targets(id,token_id,engine,instance_id,database_name,auth_database,username) VALUES(?,?,?,?,?,?,?)")
+        .bind(&token_id)
+        .bind(&token_id)
+        .bind("mongodb")
+        .bind("instance")
+        .bind("database")
+        .bind("admin")
+        .bind("database_user")
+        .execute(&store.pool)
+        .await
+        .unwrap();
     secret
 }
 
@@ -142,7 +154,7 @@ async fn protocol_requires_active_token_and_scopes_connection_handles_and_export
     let (_, disconnected) = call(
         &alice,
         "disconnect",
-        json!({"connectionId":"preconfigured"}),
+        json!({"connectionId":authenticate(&state.store, &alice).await.unwrap().unwrap().id}),
     )
     .await;
     assert_eq!(
@@ -151,17 +163,21 @@ async fn protocol_requires_active_token_and_scopes_connection_handles_and_export
     );
     let (_, connections) = call(&alice, "list-connections", json!({})).await;
     assert_eq!(
-        connections["result"]["structuredContent"]["connections"],
-        json!([])
+        connections["result"]["structuredContent"]["connections"][0]["state"],
+        "disconnected"
     );
     let (_, connections) = call(&bob, "list-connections", json!({})).await;
-    assert_eq!(
-        connections["result"]["structuredContent"]["connections"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    let bob_targets = connections["result"]["structuredContent"]["connections"]
+        .as_array()
+        .unwrap();
+    assert_eq!(bob_targets.len(), 1);
+    let (_, blocked) = call(
+        &alice,
+        "disconnect",
+        json!({"connectionId":bob_targets[0]["connectionId"]}),
+    )
+    .await;
+    assert_eq!(blocked["result"]["isError"], true, "{blocked}");
     let (_, blocked) = call(
         &bob,
         "connect",
@@ -170,6 +186,37 @@ async fn protocol_requires_active_token_and_scopes_connection_handles_and_export
     .await;
     assert_eq!(blocked["result"]["isError"], true);
     let owner = authenticate(&state.store, &alice).await.unwrap().unwrap();
+    sqlx::query("INSERT INTO mcp_token_targets(id,token_id,engine,instance_id,database_name,auth_database,username) VALUES('analytics',?,'postgresql','other','reports','reports','analyst')")
+        .bind(&owner.id).execute(&state.store.pool).await.unwrap();
+    let (_, mixed) = rpc(&app, &alice, "tools/list", json!({})).await;
+    let catalog = mixed["result"]["tools"].as_array().unwrap();
+    for name in ["find", "export", "export_sql", "list_schemas"] {
+        assert!(catalog.iter().any(|tool| tool["name"] == name), "{name}");
+    }
+    let (_, targets) = call(&alice, "list-connections", json!({})).await;
+    let targets = targets["result"]["structuredContent"]["connections"]
+        .as_array()
+        .unwrap();
+    assert_eq!(targets.len(), 2);
+    assert!(
+        targets
+            .iter()
+            .any(|target| target["connectionId"] == "analytics" && target["state"] == "available")
+    );
+    let (_, blocked) = call(
+        &alice,
+        "find",
+        json!({"connectionId":"analytics","collection":"events"}),
+    )
+    .await;
+    assert_eq!(blocked["result"]["isError"], true, "{blocked}");
+    let (_, blocked) = call(
+        &alice,
+        "execute_sql",
+        json!({"connectionId":"analytics","database":"elsewhere","sql":"SELECT 1"}),
+    )
+    .await;
+    assert_eq!(blocked["result"]["isError"], true, "{blocked}");
     state.mcp.exports.lock().await.insert(
         "fixture-export".into(),
         Export {
@@ -183,6 +230,68 @@ async fn protocol_requires_active_token_and_scopes_connection_handles_and_export
     assert_eq!(own["result"]["contents"][0]["text"], r#"[{"value":42}]"#);
     let (_, foreign) = rpc(&app, &bob, "resources/read", resource).await;
     assert!(foreign["error"].is_object(), "{foreign}");
+}
+
+#[tokio::test]
+async fn old_tokens_are_cleared_once_and_credentials_are_retained() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let url = format!("sqlite://{}", dir.path().join("mcp.db").display());
+    let vault = Vault::new(&STANDARD.encode([27; 32])).unwrap();
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    let options = url
+        .parse::<SqliteConnectOptions>()
+        .unwrap()
+        .create_if_missing(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "CREATE TABLE mcp_tokens (
+             id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, recipient TEXT NOT NULL,
+             instance_id TEXT NOT NULL, auth_database TEXT NOT NULL, username TEXT NOT NULL,
+             created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER
+         );
+         CREATE TABLE mcp_credentials (
+             instance_id TEXT NOT NULL, auth_database TEXT NOT NULL, username TEXT NOT NULL,
+             sealed BLOB NOT NULL, revision TEXT NOT NULL,
+             PRIMARY KEY(instance_id, auth_database, username)
+         );",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let store = Store {
+        pool,
+        vault: vault.clone(),
+    };
+    let credential = Binding::new("instance", "admin", "database_user");
+    credential.save(&store, "fixture-password").await.unwrap();
+    let old = format!("{TOKEN_PREFIX}{}", random_token());
+    sqlx::query(
+        "INSERT INTO mcp_tokens VALUES('old',?,'test','instance','admin','database_user',?,?,NULL)",
+    )
+    .bind(hash(&old))
+    .bind(now())
+    .bind(now() + DAY)
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    store.pool.close().await;
+
+    let store = Store::new(&url, vault.clone()).await.unwrap();
+    assert!(authenticate(&store, &old).await.unwrap().is_none());
+    let (password, _) = credential.password(&store).await.unwrap().unwrap();
+    assert_eq!(password.as_str(), "fixture-password");
+    let new = fake_token(&store, now() + DAY, None).await;
+    let id = authenticate(&store, &new).await.unwrap().unwrap().id;
+    store.pool.close().await;
+
+    let store = Store::new(&url, vault).await.unwrap();
+    assert!(authenticate(&store, &new).await.unwrap().is_some());
+    assert_eq!(load_targets(&store, &id).await.unwrap().len(), 1);
+    store.pool.close().await;
 }
 
 #[tokio::test]
@@ -270,7 +379,8 @@ async fn mcp_tools_and_permissions_end_to_end() {
             "POST",
             "/mcp/tokens".into(),
             json!({
-                "instance_id":instances[index],"username":user,"auth_database":"admin","recipient":format!("Test {user}")
+                "recipient":format!("Test {user}"),
+                "targets":[{"instance_id":instances[index],"database":db,"username":user,"auth_database":"admin"}]
             }),
         )
     };
@@ -283,7 +393,21 @@ async fn mcp_tools_and_permissions_end_to_end() {
     let read = read_token["secret"].as_str().unwrap();
     let write = write_token["secret"].as_str().unwrap();
     let other = other_token["secret"].as_str().unwrap();
-    let call = |token, name, arguments| {
+    let target_for = |token: &str| {
+        if token == read {
+            read_token["token"]["targets"][0]["id"].as_str().unwrap()
+        } else if token == write {
+            write_token["token"]["targets"][0]["id"].as_str().unwrap()
+        } else {
+            other_token["token"]["targets"][0]["id"].as_str().unwrap()
+        }
+    };
+    let call = |token, name, mut arguments: Value| {
+        if name != "list-connections" {
+            let object = arguments.as_object_mut().unwrap();
+            object.remove("database");
+            object.insert("connectionId".into(), json!(target_for(token)));
+        }
         rpc(
             &app,
             token,
@@ -307,7 +431,7 @@ async fn mcp_tools_and_permissions_end_to_end() {
     for token in [write, other] {
         assert_eq!(
             ok(token, "connect", json!({})).await["connectionId"],
-            "preconfigured"
+            target_for(token)
         );
         ok(
             token,
@@ -329,10 +453,13 @@ async fn mcp_tools_and_permissions_end_to_end() {
     )
     .await;
     assert_eq!(denied["result"]["isError"], true, "{denied}");
-    let (_, denied) = call(
+    let (_, denied) = rpc(
+        &app,
         read,
-        "find",
-        json!({"database":"admin","collection":"system.users"}),
+        "tools/call",
+        json!({"name":"find","arguments":{
+            "connectionId":target_for(read),"database":"admin","collection":"system.users"
+        }}),
     )
     .await;
     assert_eq!(denied["result"]["isError"], true, "{denied}");
@@ -428,8 +555,8 @@ async fn mcp_tools_and_permissions_end_to_end() {
         "POST",
         "/mcp/tokens".into(),
         json!({
-            "instance_id":instances[0],"username":reader,"auth_database":"admin",
-            "recipient":"Re-enrollment test","password":"fixture-user-final"
+            "recipient":"Re-enrollment test",
+            "targets":[{"instance_id":instances[0],"database":db,"username":reader,"auth_database":"admin","password":"fixture-user-final"}]
         }),
     )
     .await;
@@ -458,7 +585,7 @@ async fn mcp_tools_and_permissions_end_to_end() {
     .await;
     ok(write, "drop-database", json!({"database":db})).await;
     ok(other, "drop-database", json!({"database":db})).await;
-    ok(other, "disconnect", json!({"connectionId":"preconfigured"})).await;
+    ok(other, "disconnect", json!({})).await;
     let (status, _) = admin(
         "POST",
         format!(

@@ -25,8 +25,28 @@ impl Store {
             .connect_with(opts)
             .await
             .map_err(|_| "Cannot open SQLite database")?;
+        let mut schema = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|_| "Cannot initialize SQLite schema")?;
+        let legacy_tokens = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mcp_tokens') WHERE name='instance_id')",
+        )
+        .fetch_one(&mut *schema)
+        .await
+        .map_err(|_| "Cannot inspect MCP schema")?;
+        if legacy_tokens {
+            sqlx::query("DROP TABLE mcp_tokens")
+                .execute(&mut *schema)
+                .await
+                .map_err(|_| "Cannot reset MCP tokens")?;
+        }
         sqlx::raw_sql(include_str!("../schema.sql"))
-            .execute(&pool)
+            .execute(&mut *schema)
+            .await
+            .map_err(|_| "Cannot initialize SQLite schema")?;
+        schema
+            .commit()
             .await
             .map_err(|_| "Cannot initialize SQLite schema")?;
         let columns = sqlx::query("PRAGMA table_info(connections)")
@@ -41,18 +61,6 @@ impl Store {
                 .execute(&pool)
                 .await
                 .map_err(|_| "Cannot update storage schema")?;
-        }
-        if !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mcp_tokens') WHERE name='engine')",
-        )
-        .fetch_one(&pool)
-        .await
-        .map_err(|_| "Cannot inspect MCP schema")?
-        {
-            sqlx::query("ALTER TABLE mcp_tokens ADD COLUMN engine TEXT NOT NULL DEFAULT 'mongodb'")
-                .execute(&pool)
-                .await
-                .map_err(|_| "Cannot update MCP schema")?;
         }
         let admin_columns = sqlx::query("PRAGMA table_info(admin)")
             .fetch_all(&pool)

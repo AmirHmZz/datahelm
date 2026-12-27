@@ -219,9 +219,9 @@ pub(super) fn lookup(name: &str) -> Option<&'static ToolSpec> {
 impl ToolSpec {
     fn fields(&self) -> impl Iterator<Item = (&str, bool, &str)> {
         let scope = match self.scope {
-            "connection" => "connectionId?:string",
-            "database" => "connectionId?:string database:string",
-            "collection" => "connectionId?:string database:string collection:string",
+            "connection" | "database" => "connectionId:string",
+            "collection" => "connectionId:string collection:string",
+            _ if self.name == "connect" => "connectionId:string",
             _ => "",
         };
         scope
@@ -517,8 +517,17 @@ fn collect_schema(
     }
 }
 
+pub(super) async fn validate_database(client: &Client, database: &str) -> Result<(), String> {
+    client.database(database)
+        .run_cursor_command(doc! {"listCollections":1,"nameOnly":true,"authorizedCollections":true,"cursor":{"batchSize":1},"maxTimeMS":QUERY_MS})
+        .await
+        .map_err(error)?;
+    Ok(())
+}
+
 pub(super) async fn execute(
     client: &Client,
+    database: &str,
     tool: &str,
     args: &Map<String, Value>,
 ) -> Result<Value, String> {
@@ -526,7 +535,7 @@ pub(super) async fn execute(
     if tool != "insert-many" {
         reject_operators(&args, &["$where", "$function", "$accumulator"])?;
     }
-    let db = client.database(args["database"].as_str().unwrap_or("admin"));
+    let db = client.database(database);
     let collection = args["collection"].as_str().unwrap_or("");
     let coll = db.collection::<Document>(collection);
     let number = |name: &str, default: usize, max: usize| {
@@ -539,8 +548,8 @@ pub(super) async fn execute(
     let data = match tool {
         "list-databases" => extjson(
             command(
-                &db,
-                doc! {"listDatabases":1,"authorizedDatabases":true,"maxTimeMS":QUERY_MS},
+                &client.database("admin"),
+                doc! {"listDatabases":1,"authorizedDatabases":true,"filter":{"name":database},"maxTimeMS":QUERY_MS},
             )
             .await?,
             false,
@@ -659,7 +668,7 @@ pub(super) async fn execute(
         }
         "mongodb-logs" => {
             let kind = args["type"].as_str().unwrap_or("global");
-            let result = command(&db, doc! {"getLog":kind,"maxTimeMS":QUERY_MS}).await?;
+            let result = command(&client.database("admin"), doc! {"getLog":kind,"maxTimeMS":QUERY_MS}).await?;
             let lines = result
                 .get_array("log")
                 .map_err(|_| "MongoDB did not return a log")?;

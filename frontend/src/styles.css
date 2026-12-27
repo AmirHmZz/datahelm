@@ -1525,6 +1525,15 @@ tbody tr:is(:hover, :focus-within) {
   display: grid;
   gap: 13px;
 }
+.mcp-target-editor {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  padding: 14px;
+}
+.mcp-target-editor legend {
+  padding-inline: 5px;
+}
 .mcp-form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

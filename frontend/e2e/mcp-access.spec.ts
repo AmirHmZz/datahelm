@@ -38,7 +38,10 @@ test("manage access from the fleet workspace on desktop and mobile", async ({
         db: "admin",
         user,
         password: randomUUID(),
-        roles: [{ db: "mcp_browser", role: "read" }],
+        roles: [
+          { db: "mcp_browser", role: "read" },
+          { db: "mcp_browser_reports", role: "read" },
+        ],
       },
     });
     expect(created.ok()).toBeTruthy();
@@ -84,23 +87,46 @@ test("manage access from the fleet workspace on desktop and mobile", async ({
         exact: true,
       })
       .click();
+    await issue.getByLabel("Database name").fill("mcp_browser");
     await issue.getByLabel("MongoDB username").fill(user);
+    await issue.getByRole("button", { name: "Add database target" }).click();
+    const second = issue.getByRole("group", { name: "Database target 2" });
+    await second.getByRole("combobox", { name: "Database instance" }).click();
+    await page
+      .getByRole("option", { name: "Browser MCP fixture · MongoDB" })
+      .click();
+    await second.getByLabel("Database name").fill("mcp_browser_reports");
+    await second.getByLabel("MongoDB username").fill(user);
     await issue
       .getByRole("button", { name: "Issue token", exact: true })
       .click();
     const result = page.getByRole("dialog", { name: "MCP token issued" });
     await expect(result.getByLabel("Token secret")).toHaveValue(/^dhm_/);
     const secret = await result.getByLabel("Token secret").inputValue();
-    const tools = () =>
+    const rpc = (method: string, params = {}) =>
       page.request.post("/mcp", {
         headers: {
           Authorization: `Bearer ${secret}`,
           Accept: "application/json, text/event-stream",
           "MCP-Protocol-Version": "2025-11-25",
         },
-        data: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+        data: { jsonrpc: "2.0", id: 1, method, params },
       });
-    expect((await (await tools()).json()).result.tools).toHaveLength(25);
+    expect((await (await rpc("tools/list")).json()).result.tools).toHaveLength(
+      25,
+    );
+    const discovery = await rpc("tools/call", {
+      name: "list-connections",
+      arguments: {},
+    });
+    expect(
+      (await discovery.json()).result.structuredContent.connections,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ database: "mcp_browser" }),
+        expect.objectContaining({ database: "mcp_browser_reports" }),
+      ]),
+    );
     await result.getByRole("button", { name: "Done" }).click();
     await expect(page.getByLabel("Token secret")).toHaveCount(0);
     await page
@@ -113,7 +139,7 @@ test("manage access from the fleet workspace on desktop and mobile", async ({
     await expect(
       page.getByRole("row").filter({ hasText: recipient }),
     ).toContainText("Revoked");
-    expect((await tools()).status()).toBe(401);
+    expect((await rpc("tools/list")).status()).toBe(401);
   } finally {
     await page.request.delete(users, {
       headers,

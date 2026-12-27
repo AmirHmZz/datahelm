@@ -1,4 +1,4 @@
-use super::{Export, Token, audit, authenticate, now, tools};
+use super::{Export, Target, Token, audit, authenticate, engine_name, load_targets, now, tools};
 use crate::AppState;
 use axum::{
     Router,
@@ -20,7 +20,8 @@ use rmcp::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     },
 };
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
+use tokio::sync::RwLockReadGuard;
 use uuid::Uuid;
 
 const EXPORT_SCHEME: &str = "exported-data://";
@@ -94,10 +95,20 @@ impl ServerHandler for DatabaseMcp {
     ) -> Result<rmcp::model::InitializeResult, ErrorData> {
         context.peer.set_peer_info(request.clone());
         let mut info = self.negotiate_initialize(&request)?;
-        info.server_info = Implementation::new(
-            format!("datahelm-{}", request_token(&context)?.engine),
-            env!("CARGO_PKG_VERSION"),
-        );
+        let token = request_token(&context)?;
+        let targets = load_targets(&self.0.store, &token.id)
+            .await
+            .map_err(|error| ErrorData::internal_error(error, None))?;
+        let engine = targets.first().map_or("mixed", |first| {
+            if targets.iter().all(|target| target.engine == first.engine) {
+                first.engine.as_str()
+            } else {
+                "mixed"
+            }
+        });
+        info.server_info =
+            Implementation::new(format!("datahelm-{engine}"), env!("CARGO_PKG_VERSION"));
+
         Ok(info)
     }
     fn get_info(&self) -> ServerConfig {
@@ -116,13 +127,32 @@ impl ServerHandler for DatabaseMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let token = request_token(&context)?;
-        Ok(ListToolsResult::with_all_items(
-            if token.engine == "mongodb" {
-                tools::definitions()
-            } else {
-                super::sql::definitions(&token.engine)
-            },
-        ))
+        let targets = load_targets(&self.0.store, &token.id)
+            .await
+            .map_err(|error| ErrorData::internal_error(error, None))?;
+        let mut definitions = Vec::new();
+        let mut names = HashSet::new();
+        if targets.iter().any(|target| target.engine == "mongodb") {
+            for definition in tools::definitions() {
+                names.insert(definition.name.to_string());
+                definitions.push(definition);
+            }
+        }
+        if targets.iter().any(|target| target.engine == "postgresql") {
+            for definition in super::sql::definitions("postgresql") {
+                if names.insert(definition.name.to_string()) {
+                    definitions.push(definition);
+                }
+            }
+        }
+        if targets.iter().any(|target| target.engine == "clickhouse") {
+            for definition in super::sql::definitions("clickhouse") {
+                if names.insert(definition.name.to_string()) {
+                    definitions.push(definition);
+                }
+            }
+        }
+        Ok(ListToolsResult::with_all_items(definitions))
     }
 
     async fn list_resource_templates(
@@ -163,15 +193,6 @@ impl ServerHandler for DatabaseMcp {
     ) -> Result<CallToolResponse, ErrorData> {
         let token = request_token(&context)?;
         let name = request.name.as_ref();
-        let mongo = token.engine == "mongodb";
-        if (mongo && tools::lookup(name).is_none())
-            || (!mongo && !super::sql::known(&token.engine, name))
-        {
-            return Err(ErrorData::invalid_params(
-                "Unknown tool for this engine",
-                None,
-            ));
-        }
         let runtime = &self.0.mcp;
         let Ok(_permit) = runtime.requests.try_acquire() else {
             return Ok(CallToolResult::error(vec![ContentBlock::text(
@@ -179,21 +200,36 @@ impl ServerHandler for DatabaseMcp {
             )])
             .into());
         };
-        let result = tokio::time::timeout(
-            Duration::from_secs(40),
-            self.execute(token, name, request.arguments.unwrap_or_default()),
-        )
-        .await
-        .unwrap_or_else(|_| {
+        let arguments = request.arguments.unwrap_or_default();
+        let mut target = None;
+        let result = tokio::time::timeout(Duration::from_secs(40), async {
+            let guard = runtime.changes.read().await;
+            self.ensure_active(token).await?;
+            if name == "list-connections" {
+                tools::validate(tools::lookup(name).expect("discovery tool"), &arguments)?;
+                return self.connections(token).await;
+            }
+            let id = arguments.get("connectionId").and_then(serde_json::Value::as_str)
+                .ok_or("Every database operation requires a target connectionId")?;
+            target = Some(sqlx::query_as::<_, Target>(
+                "SELECT id,token_id,engine,instance_id,database_name,auth_database,username FROM mcp_token_targets WHERE token_id=? AND id=?",
+            )
+            .bind(&token.id).bind(id)
+            .fetch_optional(&self.0.store.pool).await.map_err(super::storage)?
+            .ok_or("Unknown connection target for this token")?);
+            self.execute(token, target.as_ref().expect("target resolved"), name, &arguments, guard).await
+        }).await.unwrap_or_else(|_| {
             Err("Database tool timed out. Check the database before retrying a write.".into())
         });
         audit(
             &self.0,
             token,
             name,
+            target.as_ref(),
             if result.is_ok() { "ok" } else { "error" },
         )
         .await;
+
         Ok(match result {
             Ok(value) => CallToolResult::structured(value),
             Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),
@@ -203,86 +239,118 @@ impl ServerHandler for DatabaseMcp {
 }
 
 impl DatabaseMcp {
+    async fn ensure_active(&self, token: &Token) -> Result<(), String> {
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM mcp_tokens WHERE id=? AND revoked_at IS NULL AND expires_at>?)",
+        )
+        .bind(&token.id)
+        .bind(now())
+        .fetch_one(&self.0.store.pool)
+        .await
+        .map_err(super::storage)?;
+        if active {
+            Ok(())
+        } else {
+            Err("This MCP token is no longer active".into())
+        }
+    }
+
+    async fn connections(&self, token: &Token) -> Result<serde_json::Value, String> {
+        use serde_json::json;
+        let targets = load_targets(&self.0.store, &token.id).await?;
+        let disconnected = self.0.mcp.disconnected.lock().await;
+        Ok(json!({"connections": targets.into_iter().map(|target| {
+            let key = (token.id.clone(), target.id.clone());
+            json!({
+                "connectionId": target.id,
+                "instanceId": target.instance_id,
+                "name": format!("{} · {}", target.username, target.database_name),
+                "engine": target.engine,
+                "database": target.database_name,
+                "username": target.username,
+                "state": if disconnected.contains_key(&key) { "disconnected" } else { "available" }
+            })
+        }).collect::<Vec<_>>() }))
+    }
+
     async fn execute(
         &self,
         token: &Token,
+        target: &Target,
         name: &str,
-        args: serde_json::Map<String, serde_json::Value>,
+        args: &serde_json::Map<String, serde_json::Value>,
+        guard: RwLockReadGuard<'_, ()>,
     ) -> Result<serde_json::Value, String> {
         use serde_json::json;
-        if token.engine == "mongodb" {
-            tools::validate(tools::lookup(name).ok_or("Unknown MongoDB tool")?, &args)?;
+        if args.contains_key("database") {
+            return Err(
+                "The target supplies the database. Select another connectionId instead".into(),
+            );
+        }
+        let mongo = target.engine == "mongodb";
+        if mongo {
+            tools::validate(tools::lookup(name).ok_or("Unknown MongoDB tool")?, args)?;
         } else {
-            super::sql::validate(&token.engine, name, &args)?;
+            super::sql::validate(&target.engine, name, args)?;
         }
         let runtime = &self.0.mcp;
-        let connection = args.get("connectionId").and_then(|value| value.as_str());
-        if connection.is_some_and(|id| id != "preconfigured") {
-            return Err("Unknown connection. This token uses the preconfigured connection.".into());
+        let key = (token.id.clone(), target.id.clone());
+        if name == "disconnect" {
+            runtime
+                .disconnected
+                .lock()
+                .await
+                .insert(key, token.expires_at);
+            return Ok(json!({"outcome": "disconnected"}));
         }
-        let binding = token.binding();
-        let result = {
-            let _guard = runtime.changes.read().await;
-            let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mcp_tokens WHERE id=? AND revoked_at IS NULL AND expires_at>?)")
-                .bind(&token.id).bind(now()).fetch_one(&self.0.store.pool).await.map_err(super::storage)?;
-            if !active {
-                return Err("This MCP token is no longer active".into());
-            }
-            let mut disconnected = runtime.disconnected.lock().await;
-            disconnected.retain(|_, expires| *expires > now());
-            match name {
-                "list-connections" => {
-                    return Ok(
-                        json!({"connections": if disconnected.contains_key(&token.id) {
-                            vec![]
-                        } else {
-                            vec![json!({"connectionId": "preconfigured", "name": "Assigned MongoDB account", "state": "available"})]
-                        }}),
-                    );
-                }
-                "disconnect" => {
-                    disconnected.insert(token.id.clone(), token.expires_at);
-                    return Ok(json!({"outcome": "disconnected"}));
-                }
-                "connect" => {}
-                _ if disconnected.contains_key(&token.id) => {
-                    return Err("Call connect to reopen this token's database connection".into());
-                }
-                _ => {}
-            }
-            drop(disconnected);
-            if token.engine != "mongodb" {
-                let config = self.0.store.config(&token.instance_id).await?;
-                if serde_json::json!(config.engine) != token.engine {
-                    return Err("Instance engine changed".into());
-                }
-                let (password, _) = binding
-                    .password(&self.0.store)
-                    .await?
-                    .ok_or("Enroll the database account password")?;
-                drop(_guard);
-                let result = super::sql::run(config, &binding, &password, name, &args).await?;
-                if name == "connect" {
-                    runtime.disconnected.lock().await.remove(&token.id);
-                }
-                if name == "export" {
-                    json!({"documents":result["rows"],"truncated":false})
-                } else {
-                    result
-                }
+        if name != "connect" && runtime.disconnected.lock().await.contains_key(&key) {
+            return Err("Call connect to reopen this target".into());
+        }
+        let binding = target.binding();
+        let result = if mongo {
+            let entry = binding.entry(&self.0).await?;
+            drop(guard);
+            if name == "connect" {
+                tools::validate_database(&entry.client, &target.database_name).await?;
+                json!({})
             } else {
-                let entry = binding.entry(&self.0).await?;
-                if name == "connect" {
-                    runtime.disconnected.lock().await.remove(&token.id);
-                    return Ok(json!({"connectionId": "preconfigured"}));
-                }
-                drop(_guard);
-                tools::execute(&entry.client, name, &args).await?
+                tools::execute(&entry.client, &target.database_name, name, args).await?
             }
+        } else {
+            let config = self.0.store.config(&target.instance_id).await?;
+            if engine_name(&config.engine) != target.engine {
+                return Err("Instance engine changed".into());
+            }
+            let (password, _) = binding
+                .password(&self.0.store)
+                .await?
+                .ok_or("Enroll the database account password")?;
+            // PostgreSQL query cancellation also uses the changes lock.
+            drop(guard);
+            super::sql::run(
+                config,
+                &binding,
+                &password,
+                &target.database_name,
+                name,
+                args,
+            )
+            .await?
         };
-        if name != "export" {
-            return Ok(result);
+        if name == "connect" {
+            let _guard = runtime.changes.read().await;
+            self.ensure_active(token).await?;
+            runtime.disconnected.lock().await.remove(&key);
+            return Ok(json!({"connectionId": target.id, "database": target.database_name}));
         }
+        let result = match name {
+            "export" => result,
+            "export_sql" => json!({"documents": result["rows"], "truncated": false}),
+            _ => return Ok(result),
+        };
+
+        let _guard = runtime.changes.read().await;
+        self.ensure_active(token).await?;
         let id = Uuid::new_v4().to_string();
         let expires_at = token.expires_at.min(now() + 300_000);
         let text =

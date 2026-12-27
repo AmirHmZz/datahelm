@@ -2155,7 +2155,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/Token"
+                    "$ref": "#/components/schemas/TokenView"
                   }
                 }
               }
@@ -2867,11 +2867,11 @@
           }
         }
       },
-      "IssueToken": {
+      "IssueTarget": {
         "type": "object",
         "required": [
-          "recipient",
           "instance_id",
+          "database",
           "auth_database",
           "username"
         ],
@@ -2879,12 +2879,8 @@
           "auth_database": {
             "type": "string"
           },
-          "expires_at": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64"
+          "database": {
+            "type": "string"
           },
           "instance_id": {
             "type": "string"
@@ -2895,11 +2891,33 @@
               "null"
             ]
           },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "IssueToken": {
+        "type": "object",
+        "required": [
+          "recipient",
+          "targets"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
           "recipient": {
             "type": "string"
           },
-          "username": {
-            "type": "string"
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IssueTarget"
+            }
           }
         }
       },
@@ -2914,7 +2932,7 @@
             "type": "string"
           },
           "token": {
-            "$ref": "#/components/schemas/Token"
+            "$ref": "#/components/schemas/TokenView"
           }
         }
       },
@@ -3723,6 +3741,37 @@
           "role"
         ]
       },
+      "TargetView": {
+        "type": "object",
+        "required": [
+          "id",
+          "engine",
+          "instance_id",
+          "database",
+          "auth_database",
+          "username"
+        ],
+        "properties": {
+          "auth_database": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "instance_id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
       "TestRequest": {
         "type": "object",
         "required": [
@@ -3769,37 +3818,25 @@
           }
         }
       },
-      "Token": {
+      "TokenView": {
         "type": "object",
         "required": [
-          "engine",
           "id",
           "recipient",
-          "instance_id",
-          "auth_database",
-          "username",
           "created_at",
-          "expires_at"
+          "expires_at",
+          "targets"
         ],
         "properties": {
-          "auth_database": {
-            "type": "string"
-          },
           "created_at": {
             "type": "integer",
             "format": "int64"
-          },
-          "engine": {
-            "type": "string"
           },
           "expires_at": {
             "type": "integer",
             "format": "int64"
           },
           "id": {
-            "type": "string"
-          },
-          "instance_id": {
             "type": "string"
           },
           "recipient": {
@@ -3812,8 +3849,11 @@
             ],
             "format": "int64"
           },
-          "username": {
-            "type": "string"
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TargetView"
+            }
           }
         }
       },

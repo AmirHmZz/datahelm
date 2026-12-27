@@ -1,16 +1,17 @@
 import { engines, EngineMark, type Engine } from "./Engines";
-import { useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, KeyRound, Plus } from "lucide-react";
+import { Copy, KeyRound, Plus, Trash2 } from "lucide-react";
 import { api, connectionPath, type Connection } from "./api";
 import type { components } from "./api-types";
 import { Button } from "./components/ui/button";
 import { Dialog } from "./components/ui/dialog";
 import { SelectControl } from "./components/ui/select";
 
-type Token = components["schemas"]["Token"];
+type Token = components["schemas"]["TokenView"];
 type IssuedToken = components["schemas"]["IssuedToken"];
 type IssueToken = components["schemas"]["IssueToken"];
+type IssueTarget = components["schemas"]["IssueTarget"];
 type MongoUser = { user: string; db: string };
 
 export type TokenBinding = {
@@ -18,6 +19,8 @@ export type TokenBinding = {
   username: string;
   auth_database: string;
 };
+
+type DraftTarget = IssueTarget & { key: number };
 
 export default function McpAccess({
   connections,
@@ -39,7 +42,6 @@ export default function McpAccess({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState("");
-
   const endpoint = new URL("/mcp", window.location.origin).href;
 
   function closeIssue() {
@@ -61,10 +63,7 @@ export default function McpAccess({
       <div className="page-heading fleet-heading">
         <div>
           <h1 id="mcp-access-title">MCP Access</h1>
-          <p>
-            Issue a token for a named recipient and the database account their
-            client will use.
-          </p>
+          <p>Issue one token for several selected database targets.</p>
         </div>
         <Button disabled={!connections.length} onClick={() => setCreate(true)}>
           <Plus size={16} /> Issue token
@@ -111,9 +110,8 @@ export default function McpAccess({
               <thead>
                 <tr>
                   <th>Recipient</th>
-                  <th>Instance</th>
-                  <th>Engine</th>
-                  <th>Account</th>
+                  <th>Targets</th>
+                  <th>Engines</th>
                   <th>Status</th>
                   <th>Expires</th>
                   <th>
@@ -128,20 +126,38 @@ export default function McpAccess({
                     : token.expires_at <= Date.now()
                       ? "Expired"
                       : "Active";
+                  const engineNames = [
+                    ...new Set(
+                      token.targets.map(
+                        (target) =>
+                          engines[target.engine as Engine]?.name ??
+                          target.engine,
+                      ),
+                    ),
+                  ];
                   return (
                     <tr key={token.id}>
                       <td>
                         <strong>{token.recipient}</strong>
                       </td>
                       <td>
-                        {connections.find(
-                          (connection) => connection.id === token.instance_id,
-                        )?.config.name ?? "Removed instance"}
+                        <div>
+                          {token.targets.length} database
+                          {token.targets.length === 1 ? "" : "s"}
+                        </div>
+                        <ul className="text-xs">
+                          {token.targets.map((target) => (
+                            <li key={target.id}>
+                              {connections.find(
+                                (connection) =>
+                                  connection.id === target.instance_id,
+                              )?.config.name ?? "Removed instance"}{" "}
+                              / {target.database} / {target.username}
+                            </li>
+                          ))}
+                        </ul>
                       </td>
-                      <td>{engines[token.engine as Engine]?.name}</td>
-                      <td className="mono">
-                        {token.username} @ {token.auth_database}
-                      </td>
+                      <td>{engineNames.join(", ")}</td>
                       <td>
                         <span className="instance-status">
                           <span
@@ -178,7 +194,7 @@ export default function McpAccess({
             <h3>No MCP tokens yet</h3>
             <p>
               {connections.length
-                ? "Select a database account to issue the first token."
+                ? "Select one or more database targets to issue a token."
                 : "Add an instance to enable token issuance."}
             </p>
           </div>
@@ -325,63 +341,44 @@ function IssueDialog({
   onClose: () => void;
   onIssued: (token: IssuedToken) => void;
 }) {
-  const [instance, setInstance] = useState(binding?.instance_id ?? "");
-  const [user, setUser] = useState(binding?.username ?? "");
-  const [authDatabase, setAuthDatabase] = useState(
-    binding?.auth_database ?? "admin",
-  );
+  const initial: DraftTarget = {
+    key: 0,
+    instance_id: binding?.instance_id ?? "",
+    database: "",
+    username: binding?.username ?? "",
+    auth_database: binding?.auth_database ?? "admin",
+  };
+  const nextKey = useRef(1);
+  const [targets, setTargets] = useState<DraftTarget[]>([initial]);
   const [recipient, setRecipient] = useState("");
-  const [password, setPassword] = useState("");
   const [expiry, setExpiry] = useState("30");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const current = connections.find((c) => c.id === instance)?.config;
-  const engine = current?.engine ?? "mongodb";
-  const isMongo = engine === "mongodb";
-  const accounts = useQuery({
-    queryKey: ["mcp-user-options", instance],
-    queryFn: async () => {
-      if (isMongo)
-        return api<{ users: MongoUser[] }>(connectionPath(instance, "users"));
-      const rows = await api<{ name: string; login?: boolean }[]>(
-        connectionPath(
-          instance,
-          engine === "postgresql"
-            ? "postgresql?view=roles"
-            : "clickhouse/users",
-        ),
-      );
-      return {
-        users: rows
-          .filter((r) => r.login !== false)
-          .map((r) => ({
-            user: r.name,
-            db:
-              current?.postgresql?.database ??
-              current?.clickhouse?.database ??
-              "default",
-          })),
-      };
-    },
-    enabled: !!instance,
-    retry: false,
-  });
-  const users = (accounts.data?.users ?? []).filter(
-    (account) => account.db !== "$external",
-  );
-  const accountValue = JSON.stringify([user, authDatabase]);
+
+  function update(index: number, next: DraftTarget) {
+    setTargets((current) =>
+      current.map((target, targetIndex) =>
+        targetIndex === index ? next : target,
+      ),
+    );
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setError("");
     setBusy(true);
     const body: IssueToken = {
-      instance_id: instance,
-      username: user,
-      auth_database: authDatabase,
       recipient,
+      targets: targets.map(
+        ({ instance_id, database, auth_database, username, password }) => ({
+          instance_id,
+          database,
+          auth_database,
+          username,
+          password,
+        }),
+      ),
       expires_at: Date.now() + Number(expiry) * 86_400_000,
-      ...(password ? { password } : {}),
     };
     try {
       onIssued(await api<IssuedToken>("/mcp/tokens", "POST", body));
@@ -395,11 +392,12 @@ function IssueDialog({
   return (
     <Dialog
       open
+      wide
       onOpenChange={(open) => {
         if (!open && !busy) onClose();
       }}
       title="Issue MCP token"
-      description="The token inherits the selected database account’s grants, including any write or drop permissions."
+      description="Each target uses the database account and grants you assign."
     >
       <form className="mcp-issue-form" onSubmit={(event) => void submit(event)}>
         <label className="field">
@@ -412,110 +410,53 @@ function IssueDialog({
             onChange={(event) => setRecipient(event.target.value)}
           />
         </label>
-        <div className="field">
-          <span className="flex items-center gap-2">
-            {instance && <EngineMark engine={engine} />}Database instance
-          </span>
+        {targets.map((target, index) => (
+          <TargetEditor
+            key={target.key}
+            target={target}
+            index={index}
+            connections={connections}
+            canRemove={targets.length > 1}
+            onChange={update}
+            onRemove={() =>
+              setTargets((current) =>
+                current.filter((item) => item.key !== target.key),
+              )
+            }
+          />
+        ))}
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => {
+            const key = nextKey.current++;
+            setTargets((current) => [
+              ...current,
+              {
+                key,
+                instance_id: "",
+                database: "",
+                username: "",
+                auth_database: "admin",
+              },
+            ]);
+          }}
+        >
+          <Plus size={16} /> Add database target
+        </Button>
+        <label className="field">
+          <span>Token lifetime</span>
           <SelectControl
-            label="Database instance"
-            value={instance}
-            onValueChange={(id) => {
-              setInstance(id);
-              setUser("");
-              const c = connections.find((c) => c.id === id)?.config;
-              setAuthDatabase(
-                c?.postgresql?.database ?? c?.clickhouse?.database ?? "admin",
-              );
-              setPassword("");
-            }}
-            options={[
-              { value: "", label: "Select an instance", disabled: true },
-              ...connections.map((connection) => ({
-                value: connection.id,
-                label: `${connection.config.name} · ${engines[connection.config.engine ?? "mongodb"].name}`,
-              })),
-            ]}
-          />
-        </div>
-        {users.length > 0 && (
-          <div className="field">
-            <span>Browse database accounts</span>
-            <SelectControl
-              label="Browse database accounts"
-              value={
-                users.some(
-                  (account) =>
-                    account.user === user && account.db === authDatabase,
-                )
-                  ? accountValue
-                  : ""
-              }
-              placeholder="Select a user"
-              options={[
-                { value: "", label: "Select a user", disabled: true },
-                ...users.map((account) => ({
-                  value: JSON.stringify([account.user, account.db]),
-                  label: `${account.user} @ ${account.db}`,
-                })),
-              ]}
-              onValueChange={(value) => {
-                const [name, database] = JSON.parse(value);
-                setUser(name);
-                setAuthDatabase(database);
-                setPassword("");
-              }}
-            />
-          </div>
-        )}
-        <div className="mcp-form-grid">
-          <label className="field">
-            <span>{engines[engine].name} username</span>
-            <input
-              required
-              autoComplete="off"
-              value={user}
-              onChange={(event) => {
-                setUser(event.target.value);
-                setPassword("");
-              }}
-            />
-          </label>
-          <label className="field">
-            <span>
-              {isMongo ? "Authentication database" : "Default database"}
-            </span>
-            <input
-              required
-              value={authDatabase}
-              onChange={(event) => {
-                setAuthDatabase(event.target.value);
-                setPassword("");
-              }}
-            />
-          </label>
-        </div>
-        <label className="field">
-          <span>{engines[engine].name} password</span>
-          <input
-            type="password"
-            autoComplete="new-password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-          />
-          <small>
-            Leave blank to use the saved password. Enter the current password
-            for a user who has not been enrolled.
-          </small>
-        </label>
-        <label className="field">
-          <span>Expires after (days)</span>
-          <input
-            type="number"
-            min={1}
-            max={3650}
-            required
+            label="Token lifetime"
             value={expiry}
-            onChange={(event) => setExpiry(event.target.value)}
+            onValueChange={setExpiry}
+            options={[
+              { value: "1", label: "1 day" },
+              { value: "7", label: "7 days" },
+              { value: "30", label: "30 days" },
+              { value: "90", label: "90 days" },
+              { value: "365", label: "1 year" },
+            ]}
           />
         </label>
         {error && (
@@ -525,18 +466,252 @@ function IssueDialog({
         )}
         <div className="form-footer">
           <Button
-            variant="outline"
             type="button"
+            variant="outline"
             disabled={busy}
             onClick={onClose}
           >
             Cancel
           </Button>
-          <Button disabled={busy || !instance}>
-            {busy ? "Verifying account…" : "Issue token"}
+          <Button
+            type="submit"
+            disabled={busy || targets.some((target) => !target.instance_id)}
+          >
+            {busy ? "Issuing…" : "Issue token"}
           </Button>
         </div>
       </form>
     </Dialog>
+  );
+}
+
+function TargetEditor({
+  target,
+  index,
+  connections,
+  canRemove,
+  onChange,
+  onRemove,
+}: {
+  target: DraftTarget;
+  index: number;
+  connections: Connection[];
+  canRemove: boolean;
+  onChange: (index: number, target: DraftTarget) => void;
+  onRemove: () => void;
+}) {
+  const current = connections.find(
+    (connection) => connection.id === target.instance_id,
+  )?.config;
+  const engine = current?.engine ?? "mongodb";
+  const isMongo = engine === "mongodb";
+  const databaseList = useId();
+  const databases = useQuery({
+    queryKey: ["mcp-database-options", target.instance_id],
+    queryFn: async () => {
+      if (isMongo)
+        return api<string[]>(
+          connectionPath(target.instance_id, "database-names"),
+        );
+      const rows = await api<{ name: string; database?: string }[]>(
+        connectionPath(
+          target.instance_id,
+          engine === "postgresql"
+            ? "postgresql?view=databases"
+            : "clickhouse/databases",
+        ),
+      );
+      return rows.map((row) => row.database ?? row.name);
+    },
+    enabled: !!target.instance_id,
+    retry: false,
+  });
+  const accounts = useQuery({
+    queryKey: ["mcp-user-options", target.instance_id],
+    queryFn: async () => {
+      if (isMongo)
+        return api<{ users: MongoUser[] }>(
+          connectionPath(target.instance_id, "users"),
+        );
+      const rows = await api<{ name: string; login?: boolean }[]>(
+        connectionPath(
+          target.instance_id,
+          engine === "postgresql"
+            ? "postgresql?view=roles"
+            : "clickhouse/users",
+        ),
+      );
+      return {
+        users: rows
+          .filter((row) => row.login !== false)
+          .map((row) => ({
+            user: row.name,
+            db:
+              current?.postgresql?.database ??
+              current?.clickhouse?.database ??
+              "default",
+          })),
+      };
+    },
+    enabled: !!target.instance_id,
+    retry: false,
+  });
+  const users = (accounts.data?.users ?? []).filter(
+    (account) => account.db !== "$external",
+  );
+  const accountValue = JSON.stringify([target.username, target.auth_database]);
+  return (
+    <fieldset className="card mcp-target-editor">
+      <legend>Database target {index + 1}</legend>
+      <div className="form-footer">
+        {current && <EngineMark engine={engine} />}
+        <strong>{current?.name ?? "Select an instance"}</strong>
+        {canRemove && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label={`Remove database target ${index + 1}`}
+            onClick={onRemove}
+          >
+            <Trash2 size={15} />
+          </Button>
+        )}
+      </div>
+      <div className="field">
+        <span>Database instance</span>
+        <SelectControl
+          label="Database instance"
+          value={target.instance_id}
+          onValueChange={(value) => {
+            const config = connections.find(
+              (connection) => connection.id === value,
+            )?.config;
+            const database =
+              config?.postgresql?.database ??
+              config?.clickhouse?.database ??
+              "";
+            onChange(index, {
+              ...target,
+              instance_id: value,
+              username: "",
+              database,
+              auth_database: database || "admin",
+              password: undefined,
+            });
+          }}
+          options={[
+            { value: "", label: "Select an instance", disabled: true },
+            ...connections.map((connection) => ({
+              value: connection.id,
+              label: `${connection.config.name} · ${engines[connection.config.engine ?? "mongodb"].name}`,
+            })),
+          ]}
+        />
+      </div>
+      {users.length > 0 && (
+        <div className="field">
+          <span>Browse database accounts</span>
+          <SelectControl
+            label="Browse database accounts"
+            value={
+              users.some(
+                (account) =>
+                  account.user === target.username &&
+                  account.db === target.auth_database,
+              )
+                ? accountValue
+                : ""
+            }
+            placeholder="Select a user"
+            options={[
+              { value: "", label: "Select a user", disabled: true },
+              ...users.map((account) => ({
+                value: JSON.stringify([account.user, account.db]),
+                label: `${account.user} @ ${account.db}`,
+              })),
+            ]}
+            onValueChange={(value) => {
+              const [username, auth_database] = JSON.parse(value) as [
+                string,
+                string,
+              ];
+              onChange(index, {
+                ...target,
+                username,
+                auth_database,
+                database: target.database || (isMongo ? "" : auth_database),
+                password: undefined,
+              });
+            }}
+          />
+        </div>
+      )}
+      <div className="mcp-form-grid">
+        <label className="field">
+          <span>Database name</span>
+          <input
+            required
+            list={databaseList}
+            value={target.database}
+            onChange={(event) =>
+              onChange(index, { ...target, database: event.target.value })
+            }
+          />
+          <datalist id={databaseList}>
+            {databases.data?.map((name) => (
+              <option key={name} value={name} />
+            ))}
+          </datalist>
+        </label>
+        <label className="field">
+          <span>{engines[engine as Engine]?.name ?? "Database"} username</span>
+          <input
+            required
+            autoComplete="off"
+            value={target.username}
+            onChange={(event) =>
+              onChange(index, {
+                ...target,
+                username: event.target.value,
+                password: undefined,
+              })
+            }
+          />
+        </label>
+        {isMongo && (
+          <label className="field">
+            <span>Authentication database</span>
+            <input
+              required
+              autoComplete="off"
+              value={target.auth_database}
+              onChange={(event) =>
+                onChange(index, {
+                  ...target,
+                  auth_database: event.target.value,
+                  password: undefined,
+                })
+              }
+            />
+          </label>
+        )}
+        <label className="field">
+          <span>Current password</span>
+          <input
+            type="password"
+            autoComplete="new-password"
+            value={target.password ?? ""}
+            onChange={(event) =>
+              onChange(index, {
+                ...target,
+                password: event.target.value || undefined,
+              })
+            }
+          />
+          <small>Leave blank to reuse the saved password.</small>
+        </label>
+      </div>
+    </fieldset>
   );
 }

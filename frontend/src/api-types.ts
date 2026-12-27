@@ -895,18 +895,22 @@ export interface components {
             db: string;
             name: string;
         };
-        IssueToken: {
+        IssueTarget: {
             auth_database: string;
-            /** Format: int64 */
-            expires_at?: number | null;
+            database: string;
             instance_id: string;
             password?: string | null;
-            recipient: string;
             username: string;
+        };
+        IssueToken: {
+            /** Format: int64 */
+            expires_at?: number | null;
+            recipient: string;
+            targets: components["schemas"]["IssueTarget"][];
         };
         IssuedToken: {
             secret: string;
-            token: components["schemas"]["Token"];
+            token: components["schemas"]["TokenView"];
         };
         KillRequest: {
             token: string;
@@ -1106,6 +1110,14 @@ export interface components {
         };
         /** @enum {string} */
         TargetKind: "user" | "role";
+        TargetView: {
+            auth_database: string;
+            database: string;
+            engine: string;
+            id: string;
+            instance_id: string;
+            username: string;
+        };
         TestRequest: {
             config: components["schemas"]["ConnectionConfig"];
             saved_id?: string | null;
@@ -1117,19 +1129,16 @@ export interface components {
             enabled?: boolean;
             key_password?: string | null;
         };
-        Token: {
-            auth_database: string;
+        TokenView: {
             /** Format: int64 */
             created_at: number;
-            engine: string;
             /** Format: int64 */
             expires_at: number;
             id: string;
-            instance_id: string;
             recipient: string;
             /** Format: int64 */
             revoked_at?: number | null;
-            username: string;
+            targets: components["schemas"]["TargetView"][];
         };
         UserChange: {
             name: string;
@@ -2667,7 +2676,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Token"][];
+                    "application/json": components["schemas"]["TokenView"][];
                 };
             };
         };

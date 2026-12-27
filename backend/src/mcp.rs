@@ -20,7 +20,11 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, SqliteConnection};
-use std::{collections::HashMap, sync::Arc, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Instant,
+};
 use tokio::sync::{Mutex, RwLock, Semaphore};
 use utoipa::{OpenApi, ToSchema};
 use uuid::Uuid;
@@ -30,7 +34,7 @@ pub(crate) use protocol::router;
 
 const TOKEN_PREFIX: &str = "dhm_";
 const DAY: i64 = 86_400_000;
-const TOKEN_COLUMNS: &str = "id, engine, recipient, instance_id, auth_database, username, created_at, expires_at, revoked_at";
+const TOKEN_COLUMNS: &str = "id, recipient, created_at, expires_at, revoked_at";
 
 type CachedPool = (String, Instant, Arc<Entry>);
 
@@ -38,7 +42,7 @@ pub(crate) struct Runtime {
     // Serialize credential and target changes with enrollment and pool creation.
     pub(crate) changes: RwLock<()>,
     pools: Mutex<HashMap<Binding, CachedPool>>,
-    disconnected: Mutex<HashMap<String, i64>>,
+    disconnected: Mutex<HashMap<(String, String), i64>>,
     exports: Mutex<HashMap<String, Export>>,
     requests: Semaphore,
 }
@@ -130,6 +134,16 @@ impl Binding {
     }
 
     pub(crate) async fn save(&self, store: &Store, password: &str) -> Result<(), String> {
+        let mut connection = store.pool.acquire().await.map_err(storage)?;
+        self.save_on(store, &mut connection, password).await
+    }
+
+    async fn save_on(
+        &self,
+        store: &Store,
+        connection: &mut SqliteConnection,
+        password: &str,
+    ) -> Result<(), String> {
         let sealed = store.vault.seal(&self.vault_key(), password.as_bytes())?;
         sqlx::query(
             "INSERT INTO mcp_credentials(instance_id,auth_database,username,sealed,revision) VALUES(?,?,?,?,?) \
@@ -140,7 +154,7 @@ impl Binding {
         .bind(&self.username)
         .bind(sealed)
         .bind(Uuid::new_v4().to_string())
-        .execute(&store.pool)
+        .execute(connection)
         .await
         .map_err(storage)?;
         Ok(())
@@ -162,7 +176,7 @@ impl Binding {
 
     pub(crate) async fn revoke(&self, state: &AppState) -> Result<(), String> {
         let mut tx = state.store.pool.begin().await.map_err(storage)?;
-        sqlx::query("UPDATE mcp_tokens SET revoked_at=? WHERE instance_id=? AND auth_database=? AND username=? AND revoked_at IS NULL")
+        sqlx::query("UPDATE mcp_tokens SET revoked_at=? WHERE id IN (SELECT token_id FROM mcp_token_targets WHERE instance_id=? AND auth_database=? AND username=?) AND revoked_at IS NULL")
             .bind(now()).bind(&self.instance_id).bind(&self.auth_database).bind(&self.username)
             .execute(&mut *tx).await.map_err(storage)?;
         sqlx::query(
@@ -261,7 +275,7 @@ fn uri_target_changed(old: Option<&str>, next: Option<&str>) -> bool {
 }
 
 pub(crate) async fn revoke_instance(tx: &mut SqliteConnection, id: &str) -> Result<(), String> {
-    sqlx::query("UPDATE mcp_tokens SET revoked_at=? WHERE instance_id=? AND revoked_at IS NULL")
+    sqlx::query("UPDATE mcp_tokens SET revoked_at=? WHERE id IN (SELECT token_id FROM mcp_token_targets WHERE instance_id=?) AND revoked_at IS NULL")
         .bind(now())
         .bind(id)
         .execute(&mut *tx)
@@ -284,45 +298,91 @@ pub(crate) async fn invalidate_instance(state: &AppState, id: &str) {
         .retain(|binding, _| binding.instance_id != id);
 }
 
-#[derive(Clone, Serialize, ToSchema, FromRow)]
+#[derive(Clone, FromRow)]
 struct Token {
-    engine: String,
     id: String,
     recipient: String,
-    instance_id: String,
-    auth_database: String,
-    username: String,
     created_at: i64,
     expires_at: i64,
     revoked_at: Option<i64>,
 }
 
-impl Token {
-    fn binding(&self) -> Binding {
+#[derive(Clone, FromRow)]
+pub(crate) struct Target {
+    pub(crate) id: String,
+    pub(crate) token_id: String,
+    pub(crate) engine: String,
+    pub(crate) instance_id: String,
+    pub(crate) database_name: String,
+    pub(crate) auth_database: String,
+    pub(crate) username: String,
+}
+
+impl Target {
+    pub(crate) fn binding(&self) -> Binding {
         Binding::new(&self.instance_id, &self.auth_database, &self.username)
     }
+}
+
+#[derive(Clone, Serialize, ToSchema)]
+struct TargetView {
+    id: String,
+    engine: String,
+    instance_id: String,
+    database: String,
+    auth_database: String,
+    username: String,
+}
+
+impl From<&Target> for TargetView {
+    fn from(target: &Target) -> Self {
+        Self {
+            id: target.id.clone(),
+            engine: target.engine.clone(),
+            instance_id: target.instance_id.clone(),
+            database: target.database_name.clone(),
+            auth_database: target.auth_database.clone(),
+            username: target.username.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, ToSchema)]
+struct TokenView {
+    id: String,
+    recipient: String,
+    created_at: i64,
+    expires_at: i64,
+    revoked_at: Option<i64>,
+    targets: Vec<TargetView>,
 }
 
 #[derive(Deserialize, ToSchema)]
 struct IssueToken {
     recipient: String,
+    targets: Vec<IssueTarget>,
+    expires_at: Option<i64>,
+}
+
+#[derive(Deserialize, ToSchema)]
+struct IssueTarget {
     instance_id: String,
+    database: String,
     auth_database: String,
     username: String,
-    expires_at: Option<i64>,
     password: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
 struct IssuedToken {
-    token: Token,
+    token: TokenView,
     secret: String,
 }
 
 #[derive(OpenApi)]
 #[openapi(
     paths(list_tokens, issue_token, revoke_token),
-    components(schemas(Token, IssueToken, IssuedToken))
+    components(schemas(TokenView, TargetView, IssueTarget, IssueToken, IssuedToken))
 )]
 pub(crate) struct McpApi;
 
@@ -332,15 +392,43 @@ pub(crate) fn admin_router() -> Router<AppState> {
         .route("/mcp/tokens/{id}/revoke", post(revoke_token))
 }
 
-#[utoipa::path(get,path="/api/v1/mcp/tokens",responses((status=200,body=Vec<Token>)))]
-async fn list_tokens(State(state): State<AppState>) -> ApiResult<Json<Vec<Token>>> {
-    let tokens = sqlx::query_as(&format!(
+async fn load_targets(store: &Store, token_id: &str) -> Result<Vec<Target>, String> {
+    sqlx::query_as(
+        "SELECT id,token_id,engine,instance_id,database_name,auth_database,username FROM mcp_token_targets WHERE token_id=? ORDER BY id",
+    )
+    .bind(token_id)
+    .fetch_all(&store.pool)
+    .await
+    .map_err(storage)
+}
+
+fn token_view(token: &Token, targets: Vec<Target>) -> TokenView {
+    TokenView {
+        id: token.id.clone(),
+        recipient: token.recipient.clone(),
+        created_at: token.created_at,
+        expires_at: token.expires_at,
+        revoked_at: token.revoked_at,
+        targets: targets.iter().map(TargetView::from).collect(),
+    }
+}
+
+#[utoipa::path(get,path="/api/v1/mcp/tokens",responses((status=200,body=Vec<TokenView>)))]
+async fn list_tokens(State(state): State<AppState>) -> ApiResult<Json<Vec<TokenView>>> {
+    let tokens: Vec<Token> = sqlx::query_as(&format!(
         "SELECT {TOKEN_COLUMNS} FROM mcp_tokens ORDER BY created_at DESC, id"
     ))
     .fetch_all(&state.store.pool)
     .await
     .map_err(storage)?;
-    Ok(Json(tokens))
+    let mut views = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        views.push(token_view(
+            &token,
+            load_targets(&state.store, &token.id).await?,
+        ));
+    }
+    Ok(Json(views))
 }
 
 #[utoipa::path(post,path="/api/v1/mcp/tokens",request_body=IssueToken,responses((status=201,body=IssuedToken)))]
@@ -355,71 +443,160 @@ async fn issue_token(
         || recipient.len() > 200
         || expires_at <= created_at
         || expires_at > created_at + 3650 * DAY
-        || input.username.trim().is_empty()
-        || input.auth_database.trim().is_empty()
-        || input.username.contains('\0')
-        || input.auth_database.contains('\0')
+        || input.targets.is_empty()
     {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "Provide a recipient, a database account and database, and a future expiry".into(),
+            "Provide a recipient, at least one database target, and a future expiry".into(),
         ));
     }
     let _guard = state.mcp.changes.write().await;
-    let cfg = state.store.config(&input.instance_id).await?;
-    let engine = match cfg.engine {
-        DatabaseEngine::Mongodb => "mongodb",
-        DatabaseEngine::Clickhouse => "clickhouse",
-        DatabaseEngine::Postgresql => "postgresql",
-    };
-    if engine == "mongodb" && input.auth_database == "$external" {
-        return Err("Select a SCRAM account".to_owned().into());
-    }
-    let binding = Binding::new(&input.instance_id, &input.auth_database, &input.username);
-    let supplied = input
-        .password
-        .filter(|password| !password.is_empty())
-        .map(Zeroizing::new);
-    let stored = match supplied {
-        Some(_) => None,
-        None => binding
-            .password(&state.store)
-            .await?
-            .map(|(password, _)| password),
-    };
-    let password = supplied.as_deref().or(stored.as_deref()).ok_or_else(|| {
-        ApiError(
-            StatusCode::CONFLICT,
-            "Enter this database user's current password to enroll it".into(),
-        )
-    })?;
-    if engine == "mongodb" {
-        binding.connect(&state, password).await?;
-    } else {
-        sql::run(cfg, &binding, password, "connect", &Default::default()).await?;
-    }
-    if supplied.is_some() {
-        binding.save(&state.store, password).await?;
-        state.mcp.pools.lock().await.remove(&binding);
-    }
     let token = Token {
-        engine: engine.into(),
         id: Uuid::new_v4().to_string(),
         recipient,
-        instance_id: binding.instance_id,
-        auth_database: binding.auth_database,
-        username: binding.username,
         created_at,
         expires_at,
         revoked_at: None,
     };
+    let mut seen = HashSet::new();
+    let mut pending = Vec::with_capacity(input.targets.len());
+    let mut supplied = HashMap::<Binding, Zeroizing<String>>::new();
+    for target in input.targets {
+        let cfg = state.store.config(&target.instance_id).await?;
+        let engine = engine_name(&cfg.engine);
+        if [&target.database, &target.auth_database, &target.username]
+            .iter()
+            .any(|value| value.trim().is_empty() || value.contains('\0'))
+        {
+            return Err(
+                "Every target needs a database, authentication database, and username"
+                    .to_owned()
+                    .into(),
+            );
+        }
+        if engine == "mongodb" && target.auth_database == "$external" {
+            return Err("Select a SCRAM account".to_owned().into());
+        }
+        let binding = Binding::new(&target.instance_id, &target.auth_database, &target.username);
+        if !seen.insert((binding.clone(), target.database.clone())) {
+            return Err("Each target must be unique".to_owned().into());
+        }
+        if let Some(password) = target
+            .password
+            .filter(|value| !value.is_empty())
+            .map(Zeroizing::new)
+        {
+            if supplied
+                .get(&binding)
+                .is_some_and(|previous| previous != &password)
+            {
+                return Err("Targets that share an account must use the same password"
+                    .to_owned()
+                    .into());
+            }
+            supplied.insert(binding, password);
+        }
+        pending.push((
+            cfg,
+            Target {
+                id: Uuid::new_v4().to_string(),
+                token_id: token.id.clone(),
+                engine: engine.into(),
+                instance_id: target.instance_id,
+                database_name: target.database,
+                auth_database: target.auth_database,
+                username: target.username,
+            },
+        ));
+    }
+    let mut targets = Vec::with_capacity(pending.len());
+    for (cfg, target) in pending {
+        let binding = target.binding();
+        let stored = if supplied.contains_key(&binding) {
+            None
+        } else {
+            binding
+                .password(&state.store)
+                .await?
+                .map(|(password, _)| password)
+        };
+        let password = supplied.get(&binding).or(stored.as_ref()).ok_or_else(|| {
+            ApiError(
+                StatusCode::CONFLICT,
+                format!(
+                    "Enter the current password for {} on {}",
+                    target.username, cfg.name
+                ),
+            )
+        })?;
+        if target.engine == "mongodb" {
+            let entry = binding.connect(&state, password).await?;
+            tools::validate_database(&entry.client, &target.database_name).await?;
+        } else {
+            sql::run(
+                cfg,
+                &binding,
+                password,
+                &target.database_name,
+                "connect",
+                &Default::default(),
+            )
+            .await?;
+        }
+        targets.push(target);
+    }
     let secret = format!("{TOKEN_PREFIX}{}", random_token());
-    sqlx::query("INSERT INTO mcp_tokens(id, token_hash, recipient, instance_id, auth_database, username, created_at, expires_at,engine) VALUES(?,?,?,?,?,?,?,?,?)")
-        .bind(&token.id).bind(hash(&secret)).bind(&token.recipient).bind(&token.instance_id)
-        .bind(&token.auth_database).bind(&token.username).bind(token.created_at).bind(token.expires_at).bind(engine)
-        .execute(&state.store.pool).await.map_err(storage)?;
-    audit(&state, &token, "issue", "ok").await;
-    Ok((StatusCode::CREATED, Json(IssuedToken { token, secret })))
+    let mut tx = state.store.pool.begin().await.map_err(storage)?;
+    for (binding, password) in &supplied {
+        binding.save_on(&state.store, &mut tx, password).await?;
+    }
+    sqlx::query(
+        "INSERT INTO mcp_tokens(id,token_hash,recipient,created_at,expires_at) VALUES(?,?,?,?,?)",
+    )
+    .bind(&token.id)
+    .bind(hash(&secret))
+    .bind(&token.recipient)
+    .bind(token.created_at)
+    .bind(token.expires_at)
+    .execute(&mut *tx)
+    .await
+    .map_err(storage)?;
+    for target in &targets {
+        sqlx::query("INSERT INTO mcp_token_targets(id,token_id,engine,instance_id,database_name,auth_database,username) VALUES(?,?,?,?,?,?,?)")
+            .bind(&target.id)
+            .bind(&target.token_id)
+            .bind(&target.engine)
+            .bind(&target.instance_id)
+            .bind(&target.database_name)
+            .bind(&target.auth_database)
+            .bind(&target.username)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage)?;
+    }
+    tx.commit().await.map_err(storage)?;
+    state
+        .mcp
+        .pools
+        .lock()
+        .await
+        .retain(|binding, _| !supplied.contains_key(binding));
+    audit(&state, &token, "issue", None, "ok").await;
+    Ok((
+        StatusCode::CREATED,
+        Json(IssuedToken {
+            token: token_view(&token, targets),
+            secret,
+        }),
+    ))
+}
+
+fn engine_name(engine: &DatabaseEngine) -> &'static str {
+    match engine {
+        DatabaseEngine::Mongodb => "mongodb",
+        DatabaseEngine::Clickhouse => "clickhouse",
+        DatabaseEngine::Postgresql => "postgresql",
+    }
 }
 
 #[utoipa::path(post,path="/api/v1/mcp/tokens/{id}/revoke",params(("id"=String,Path)),responses((status=204)))]
@@ -427,6 +604,7 @@ async fn revoke_token(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
+    let _guard = state.mcp.changes.write().await;
     let token: Token = sqlx::query_as(&format!(
         "SELECT {TOKEN_COLUMNS} FROM mcp_tokens WHERE id=?"
     ))
@@ -448,9 +626,14 @@ async fn revoke_token(
         .lock()
         .await
         .retain(|_, export| export.token_id != id);
-    state.mcp.disconnected.lock().await.remove(&id);
+    state
+        .mcp
+        .disconnected
+        .lock()
+        .await
+        .retain(|(token, _), _| token != &id);
     if changed.rows_affected() != 0 {
-        audit(&state, &token, "revoke", "ok").await;
+        audit(&state, &token, "revoke", None, "ok").await;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -465,12 +648,22 @@ async fn authenticate(store: &Store, secret: &str) -> Result<Option<Token>, Stri
     .bind(hash(secret)).bind(now()).fetch_optional(&store.pool).await.map_err(storage)
 }
 
-async fn audit(state: &AppState, token: &Token, action: &str, outcome: &str) {
+async fn audit(
+    state: &AppState,
+    token: &Token,
+    action: &str,
+    target: Option<&Target>,
+    outcome: &str,
+) {
+    let action = target.map_or_else(
+        || format!("mcp.{action}:{}", token.id),
+        |target| format!("mcp.{action}:{}:{}", token.id, target.id),
+    );
     state
         .store
         .audit(
-            &format!("mcp.{action}:{}", token.id),
-            &token.instance_id,
+            &action,
+            target.map_or("", |target| &target.instance_id),
             outcome,
         )
         .await;
@@ -508,7 +701,7 @@ pub(crate) async fn account_changed(
         }
     } else {
         let mut tx = state.store.pool.begin().await.map_err(storage)?;
-        sqlx::query("UPDATE mcp_tokens SET revoked_at=? WHERE instance_id=? AND username=? AND revoked_at IS NULL").bind(now()).bind(id).bind(user).execute(&mut *tx).await.map_err(storage)?;
+        sqlx::query("UPDATE mcp_tokens SET revoked_at=? WHERE id IN (SELECT token_id FROM mcp_token_targets WHERE instance_id=? AND username=?) AND revoked_at IS NULL").bind(now()).bind(id).bind(user).execute(&mut *tx).await.map_err(storage)?;
         sqlx::query("DELETE FROM mcp_credentials WHERE instance_id=? AND username=?")
             .bind(id)
             .bind(user)
