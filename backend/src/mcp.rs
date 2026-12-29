@@ -22,7 +22,10 @@ use sha2::{Digest, Sha256};
 use sqlx::{FromRow, SqliteConnection};
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 use tokio::sync::{Mutex, RwLock, Semaphore};
@@ -42,9 +45,12 @@ type SuppliedPasswords = HashMap<Binding, Zeroizing<String>>;
 pub(crate) struct Runtime {
     // Serialize credential and target changes with enrollment and pool creation.
     pub(crate) changes: RwLock<()>,
+    // Track account changes that occur while a target is being validated, including
+    // changes to accounts with no saved credential revision yet.
+    enrollments: Mutex<HashMap<String, Weak<AtomicBool>>>,
     pools: Mutex<HashMap<Binding, CachedPool>>,
     disconnected: Mutex<HashMap<(String, String), i64>>,
-    exports: Mutex<HashMap<String, Export>>,
+    exports: std::sync::Mutex<HashMap<String, Export>>,
     requests: Semaphore,
 }
 
@@ -52,10 +58,36 @@ impl Default for Runtime {
     fn default() -> Self {
         Self {
             changes: RwLock::new(()),
+            enrollments: Default::default(),
             pools: Default::default(),
             disconnected: Default::default(),
             exports: Default::default(),
             requests: Semaphore::new(16),
+        }
+    }
+}
+
+impl Runtime {
+    async fn enrollment_guard(&self, instance: &str) -> Arc<AtomicBool> {
+        let mut active = self.enrollments.lock().await;
+        active.retain(|_, guard| guard.strong_count() > 0);
+        if let Some(guard) = active.get(instance).and_then(Weak::upgrade) {
+            return guard;
+        }
+        let guard = Arc::new(AtomicBool::new(false));
+        active.insert(instance.to_owned(), Arc::downgrade(&guard));
+        guard
+    }
+
+    pub(crate) async fn account_changing(&self, instance: &str) {
+        if let Some(guard) = self
+            .enrollments
+            .lock()
+            .await
+            .remove(instance)
+            .and_then(|guard| guard.upgrade())
+        {
+            guard.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -71,7 +103,7 @@ pub(crate) fn start_cleanup(state: AppState) {
             runtime
                 .exports
                 .lock()
-                .await
+                .expect("export storage lock")
                 .retain(|_, export| export.expires_at > now);
             runtime
                 .disconnected
@@ -90,7 +122,7 @@ pub(crate) fn start_cleanup(state: AppState) {
 struct Export {
     token_id: String,
     expires_at: i64,
-    text: String,
+    text: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize)]
@@ -101,6 +133,9 @@ pub(crate) struct Binding {
 }
 
 impl Binding {
+    pub(crate) async fn evict_pool(&self, state: &AppState) {
+        state.mcp.pools.lock().await.remove(self);
+    }
     pub(crate) fn new(instance: &str, database: &str, username: &str) -> Self {
         Self {
             instance_id: instance.into(),
@@ -132,6 +167,18 @@ impl Binding {
             Ok((Zeroizing::new(password), revision))
         })
         .transpose()
+    }
+
+    async fn revision(&self, store: &Store) -> Result<Option<String>, String> {
+        sqlx::query_scalar(
+            "SELECT revision FROM mcp_credentials WHERE instance_id=? AND auth_database=? AND username=?",
+        )
+        .bind(&self.instance_id)
+        .bind(&self.auth_database)
+        .bind(&self.username)
+        .fetch_optional(&store.pool)
+        .await
+        .map_err(storage)
     }
 
     pub(crate) async fn save(&self, store: &Store, password: &str) -> Result<(), String> {
@@ -171,7 +218,7 @@ impl Binding {
         .execute(&state.store.pool)
         .await
         .map_err(storage)?;
-        state.mcp.pools.lock().await.remove(self);
+        self.evict_pool(state).await;
         Ok(())
     }
 
@@ -190,7 +237,7 @@ impl Binding {
         .await
         .map_err(storage)?;
         tx.commit().await.map_err(storage)?;
-        state.mcp.pools.lock().await.remove(self);
+        self.evict_pool(state).await;
         Ok(())
     }
 
@@ -299,7 +346,7 @@ pub(crate) async fn invalidate_instance(state: &AppState, id: &str) {
         .retain(|binding, _| binding.instance_id != id);
 }
 
-#[derive(Clone, FromRow)]
+#[derive(Clone, PartialEq, Eq, FromRow)]
 struct Token {
     id: String,
     token_hash: String,
@@ -309,7 +356,7 @@ struct Token {
     revoked_at: Option<i64>,
 }
 
-#[derive(Clone, FromRow)]
+#[derive(Clone, PartialEq, Eq, FromRow)]
 pub(crate) struct Target {
     pub(crate) id: String,
     pub(crate) token_id: String,
@@ -474,7 +521,6 @@ async fn issue_token(
             "Provide a recipient, at least one database target, and a future expiry".into(),
         ));
     }
-    let _guard = state.mcp.changes.write().await;
     let secret = format!("{TOKEN_PREFIX}{}", random_token());
     let token = Token {
         id: Uuid::new_v4().to_string(),
@@ -484,7 +530,16 @@ async fn issue_token(
         expires_at,
         revoked_at: None,
     };
-    let (targets, supplied) = prepare_targets(&state, &token.id, input.targets, &[]).await?;
+    let (targets, supplied, validations) =
+        prepare_targets(&state, &token.id, input.targets, &[]).await?;
+    let _guard = state.mcp.changes.write().await;
+    check_validations(&state.store, &validations).await?;
+    if token.expires_at <= now() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Token expired during validation. Select a new expiry".into(),
+        ));
+    }
     let mut tx = state.store.pool.begin().await.map_err(storage)?;
     sqlx::query(
         "INSERT INTO mcp_tokens(id,token_hash,recipient,created_at,expires_at) VALUES(?,?,?,?,?)",
@@ -515,7 +570,7 @@ async fn prepare_targets(
     token_id: &str,
     input: Vec<IssueTarget>,
     previous: &[Target],
-) -> ApiResult<(Vec<Target>, SuppliedPasswords)> {
+) -> ApiResult<(Vec<Target>, SuppliedPasswords, Vec<ValidatedTarget>)> {
     if input.is_empty() {
         return Err("Select at least one database target".to_owned().into());
     }
@@ -580,34 +635,79 @@ async fn prepare_targets(
         }
     }
     let mut targets = Vec::with_capacity(pending.len());
+    let mut validations = Vec::new();
     for (target, is_new) in pending {
         let binding = target.binding();
         let password = supplied.get(&binding);
         if is_new || password.is_some() {
-            validate_target(state, &target, password).await?;
+            validations.push(validate_target(state, &target, password).await?);
         }
         targets.push(target);
     }
-    Ok((targets, supplied))
+    Ok((targets, supplied, validations))
+}
+
+struct ValidatedTarget {
+    binding: Binding,
+    connection_revision: Vec<u8>,
+    credential_revision: Option<String>,
+    account_changed: Arc<AtomicBool>,
+}
+
+fn enrollment_conflict() -> ApiError {
+    ApiError(
+        StatusCode::CONFLICT,
+        "The connection, database account, or token changed during validation. Refresh and retry"
+            .into(),
+    )
+}
+
+// Called with the changes write lock before committing enrollment.
+async fn check_validations(store: &Store, targets: &[ValidatedTarget]) -> ApiResult<()> {
+    for target in targets {
+        if target.account_changed.load(Ordering::Relaxed)
+            || store
+                .connection_revision(&target.binding.instance_id)
+                .await?
+                != target.connection_revision
+            || target.binding.revision(store).await? != target.credential_revision
+        {
+            return Err(enrollment_conflict());
+        }
+    }
+    Ok(())
 }
 
 async fn validate_target(
     state: &AppState,
     target: &Target,
     supplied: Option<&Zeroizing<String>>,
-) -> ApiResult<()> {
-    let cfg = state.store.config(&target.instance_id).await?;
-    if engine_name(&cfg.engine) != target.engine {
-        return Err("Instance engine changed".to_owned().into());
-    }
+) -> ApiResult<ValidatedTarget> {
     let binding = target.binding();
-    let stored = if supplied.is_none() {
-        binding
-            .password(&state.store)
-            .await?
-            .map(|(password, _)| password)
-    } else {
-        None
+    let (cfg, validation, stored) = {
+        let _guard = state.mcp.changes.read().await;
+        let (cfg, connection_revision) = state
+            .store
+            .config_with_revision(&target.instance_id)
+            .await?;
+        if engine_name(&cfg.engine) != target.engine {
+            return Err("Instance engine changed".to_owned().into());
+        }
+        let (stored, credential_revision) = if supplied.is_some() {
+            (None, binding.revision(&state.store).await?)
+        } else {
+            match binding.password(&state.store).await? {
+                Some((password, revision)) => (Some(password), Some(revision)),
+                None => (None, None),
+            }
+        };
+        let validation = ValidatedTarget {
+            binding: binding.clone(),
+            connection_revision,
+            credential_revision,
+            account_changed: state.mcp.enrollment_guard(&target.instance_id).await,
+        };
+        (cfg, validation, stored)
     };
     let password = supplied.or(stored.as_ref()).ok_or_else(|| {
         ApiError(
@@ -619,7 +719,13 @@ async fn validate_target(
         )
     })?;
     if target.engine == "mongodb" {
-        let entry = binding.connect(state, password).await?;
+        let entry = state
+            .provider
+            .connect_as(
+                &cfg,
+                Some((&binding.username, &binding.auth_database, password)),
+            )
+            .await?;
         tools::validate_database(&entry.client, &target.database_name).await?;
     } else {
         sql::run(
@@ -632,7 +738,7 @@ async fn validate_target(
         )
         .await?;
     }
-    Ok(())
+    Ok(validation)
 }
 
 async fn save_targets(
@@ -694,10 +800,22 @@ async fn edit_token(
     Path(id): Path<String>,
     Json(input): Json<EditToken>,
 ) -> ApiResult<Json<TokenView>> {
+    let (token, previous) = {
+        let _guard = state.mcp.changes.read().await;
+        (
+            find_token(&state.store, &id).await?,
+            load_targets(&state.store, &id).await?,
+        )
+    };
+    let (targets, supplied, validations) =
+        prepare_targets(&state, &id, input.targets, &previous).await?;
     let _guard = state.mcp.changes.write().await;
-    let token = find_token(&state.store, &id).await?;
-    let previous = load_targets(&state.store, &id).await?;
-    let (targets, supplied) = prepare_targets(&state, &id, input.targets, &previous).await?;
+    if find_token(&state.store, &id).await? != token
+        || load_targets(&state.store, &id).await? != previous
+    {
+        return Err(enrollment_conflict());
+    }
+    check_validations(&state.store, &validations).await?;
     let mut tx = state.store.pool.begin().await.map_err(storage)?;
     sqlx::query("DELETE FROM mcp_token_targets WHERE token_id=?")
         .bind(&id)
@@ -709,7 +827,7 @@ async fn edit_token(
     invalidate_password_pools(&state, &supplied).await;
     let retained: HashSet<_> = targets.iter().map(|target| &target.id).collect();
     if previous.iter().any(|target| !retained.contains(&target.id)) {
-        clear_exports(&state, &id).await;
+        clear_exports(&state, &id);
         state
             .mcp
             .disconnected
@@ -726,9 +844,13 @@ async fn regenerate_token(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<IssuedToken>> {
-    let _guard = state.mcp.changes.write().await;
-    let mut token = find_token(&state.store, &id).await?;
-    let targets = load_targets(&state.store, &id).await?;
+    let (mut token, targets) = {
+        let _guard = state.mcp.changes.read().await;
+        (
+            find_token(&state.store, &id).await?,
+            load_targets(&state.store, &id).await?,
+        )
+    };
     if targets.is_empty() {
         return Err(
             "Select at least one database target before regenerating this token"
@@ -736,12 +858,24 @@ async fn regenerate_token(
                 .into(),
         );
     }
-    if token.revoked_at.is_some() || token.expires_at <= now() {
+    let needs_validation = token.revoked_at.is_some() || token.expires_at <= now();
+    let mut validations = Vec::new();
+    if needs_validation {
         for target in &targets {
-            validate_target(&state, target, None).await?;
+            validations.push(validate_target(&state, target, None).await?);
         }
     }
+    let _guard = state.mcp.changes.write().await;
+    if find_token(&state.store, &id).await? != token
+        || load_targets(&state.store, &id).await? != targets
+    {
+        return Err(enrollment_conflict());
+    }
+    check_validations(&state.store, &validations).await?;
     let rotated_at = now();
+    if !needs_validation && token.expires_at <= rotated_at {
+        return Err(enrollment_conflict());
+    }
     if token.expires_at <= rotated_at {
         token.expires_at = rotated_at + (token.expires_at - token.created_at).clamp(1, 3650 * DAY);
         token.created_at = rotated_at;
@@ -810,17 +944,17 @@ async fn revoke_token(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn clear_exports(state: &AppState, id: &str) {
+fn clear_exports(state: &AppState, id: &str) {
     state
         .mcp
         .exports
         .lock()
-        .await
+        .expect("export storage lock")
         .retain(|_, export| export.token_id != id);
 }
 
 async fn clear_token_runtime(state: &AppState, id: &str) {
-    clear_exports(state, id).await;
+    clear_exports(state, id);
     state
         .mcp
         .disconnected
@@ -878,6 +1012,7 @@ pub(crate) async fn account_changed(
     user: &str,
     password: Option<&str>,
 ) -> Result<(), String> {
+    state.mcp.account_changing(id).await;
     if let Some(p) = password {
         let databases: Vec<String> = sqlx::query_scalar(
             "SELECT auth_database FROM mcp_credentials WHERE instance_id=? AND username=?",

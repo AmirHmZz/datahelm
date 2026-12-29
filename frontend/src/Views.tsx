@@ -408,7 +408,12 @@ export function Catalog({ id }: { id: string }) {
               />
             }
           >
-            {collections.isPending ? (
+            {!db ? (
+              <Empty
+                title="No collections"
+                description="Select a database to browse its collections."
+              />
+            ) : collections.isPending ? (
               <Loading />
             ) : (
               <div className="table-wrap">

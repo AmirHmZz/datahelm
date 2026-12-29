@@ -9,10 +9,13 @@ export function formatNumber(value: unknown) {
     : "—";
 }
 export function formatBytes(value: unknown) {
-  if (typeof value !== "number") return "—";
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0)
+    return "—";
   const units = ["B", "KB", "MB", "GB", "TB"];
   const i =
-    value > 0 ? Math.min(4, Math.floor(Math.log(value) / Math.log(1024))) : 0;
+    value >= 1 ? Math.min(4, Math.floor(Math.log(value) / Math.log(1024))) : 0;
+  if (value > 0 && value < 1)
+    return `${new Intl.NumberFormat("en", { maximumSignificantDigits: 2 }).format(value)} B`;
   return `${formatNumber(value / 1024 ** i)} ${units[i]}`;
 }
 export function dateTimestamp(value: unknown): number {

@@ -20,11 +20,97 @@ use rmcp::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     },
 };
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::sync::RwLockReadGuard;
 use uuid::Uuid;
 
 const EXPORT_SCHEME: &str = "exported-data://";
+
+struct ExportSlot<'a> {
+    exports: &'a Mutex<HashMap<String, Export>>,
+    id: String,
+    published: bool,
+}
+
+impl<'a> ExportSlot<'a> {
+    fn reserve(exports: &'a Mutex<HashMap<String, Export>>, token: &Token) -> Result<Self, String> {
+        let mut entries = exports.lock().expect("export storage lock");
+        entries.retain(|_, export| export.expires_at > now());
+        if entries.len() >= 32
+            || entries
+                .values()
+                .filter(|export| export.token_id == token.id)
+                .count()
+                >= 4
+        {
+            return Err("Export storage is full. Retry after an export expires.".into());
+        }
+        let id = Uuid::new_v4().to_string();
+        entries.insert(
+            id.clone(),
+            Export {
+                token_id: token.id.clone(),
+                expires_at: token.expires_at,
+                text: None,
+            },
+        );
+        Ok(Self {
+            exports,
+            id,
+            published: false,
+        })
+    }
+
+    fn publish(&mut self, text: String, expires_at: i64) -> Result<(), String> {
+        let mut entries = self.exports.lock().expect("export storage lock");
+        let entry = entries
+            .get_mut(&self.id)
+            .ok_or("Export is no longer available")?;
+        entry.text = Some(text);
+        entry.expires_at = expires_at;
+        self.published = true;
+        Ok(())
+    }
+}
+
+impl Drop for ExportSlot<'_> {
+    fn drop(&mut self) {
+        if !self.published {
+            self.exports
+                .lock()
+                .expect("export storage lock")
+                .remove(&self.id);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn export_capacity_includes_pending_slots_and_releases_abandoned_slots() {
+    let exports = Mutex::new(HashMap::new());
+    let token = Token {
+        id: "fixture".into(),
+        token_hash: String::new(),
+        recipient: String::new(),
+        created_at: now(),
+        expires_at: now() + 60_000,
+        revoked_at: None,
+    };
+    let mut slots: Vec<_> = (0..4)
+        .map(|_| ExportSlot::reserve(&exports, &token).unwrap())
+        .collect();
+    assert!(ExportSlot::reserve(&exports, &token).is_err());
+    drop(slots.pop());
+
+    let mut completed = ExportSlot::reserve(&exports, &token).unwrap();
+    completed.publish("[]".into(), token.expires_at).unwrap();
+    drop(completed);
+    assert!(ExportSlot::reserve(&exports, &token).is_err());
+}
 
 pub(crate) fn router(state: AppState) -> Router<AppState> {
     let mut hosts = vec!["localhost".to_owned(), "127.0.0.1".into(), "[::1]".into()];
@@ -185,15 +271,15 @@ impl ServerHandler for DatabaseMcp {
             .await
             .map_err(|_| ErrorData::resource_not_found("Export not found or expired", None))?;
         let id = request.uri.strip_prefix(EXPORT_SCHEME).unwrap_or_default();
-        let mut exports = self.0.mcp.exports.lock().await;
+        let mut exports = self.0.mcp.exports.lock().expect("export storage lock");
         exports.retain(|_, export| export.expires_at > now());
-        let export = exports
+        let text = exports
             .get(id)
             .filter(|export| export.token_id == token.id)
+            .and_then(|export| export.text.as_ref())
             .ok_or_else(|| ErrorData::resource_not_found("Export not found or expired", None))?;
         Ok(ReadResourceResult::new(vec![
-            ResourceContents::text(export.text.clone(), request.uri)
-                .with_mime_type("application/json"),
+            ResourceContents::text(text.clone(), request.uri).with_mime_type("application/json"),
         ])
         .into())
     }
@@ -336,6 +422,9 @@ impl DatabaseMcp {
         if name != "connect" && runtime.disconnected.lock().await.contains_key(&key) {
             return Err("Call connect to reopen this target".into());
         }
+        let mut export_slot = matches!(name, "export" | "export_sql")
+            .then(|| ExportSlot::reserve(&runtime.exports, token))
+            .transpose()?;
         let binding = target.binding();
         let result = if mongo {
             let entry = binding.entry(&self.0).await?;
@@ -380,32 +469,23 @@ impl DatabaseMcp {
         };
 
         let _guard = runtime.changes.read().await;
-        self.ensure_target(token, target).await?;
-        let id = Uuid::new_v4().to_string();
+        let export_error = |error: String| {
+            if name == "export_sql" {
+                format!("{error}. SQL may have executed. Check the database before retrying.")
+            } else {
+                error
+            }
+        };
+        self.ensure_target(token, target)
+            .await
+            .map_err(export_error)?;
         let expires_at = token.expires_at.min(now() + 300_000);
-        let text =
-            serde_json::to_string(&result["documents"]).map_err(|_| "Cannot encode export")?;
-        let mut exports = runtime.exports.lock().await;
-        exports.retain(|_, export| export.expires_at > now());
-        if exports.len() >= 32
-            || exports
-                .values()
-                .filter(|export| export.token_id == token.id)
-                .count()
-                >= 4
-        {
-            return Err("Export storage is full. Retry after an export expires.".into());
-        }
-        exports.insert(
-            id.clone(),
-            Export {
-                token_id: token.id.clone(),
-                expires_at,
-                text,
-            },
-        );
+        let text = serde_json::to_string(&result["documents"])
+            .map_err(|_| export_error("Cannot encode export".into()))?;
+        let slot = export_slot.as_mut().expect("export slot was reserved");
+        slot.publish(text, expires_at).map_err(export_error)?;
         Ok(json!({
-            "uri": format!("{EXPORT_SCHEME}{id}"),
+            "uri": format!("{EXPORT_SCHEME}{}", slot.id),
             "expiresAt": expires_at,
             "documentCount": result["documents"].as_array().map_or(0, Vec::len),
             "truncated": result["truncated"],

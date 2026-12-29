@@ -80,14 +80,26 @@ impl Store {
         Ok(Self { pool, vault })
     }
     pub async fn config(&self, id: &str) -> Result<ConnectionConfig, String> {
-        let sealed: Vec<u8> = sqlx::query_scalar("SELECT sealed FROM connections WHERE id=?")
+        self.config_with_revision(id)
+            .await
+            .map(|(config, _)| config)
+    }
+    pub(crate) async fn connection_revision(&self, id: &str) -> Result<Vec<u8>, String> {
+        sqlx::query_scalar("SELECT sealed FROM connections WHERE id=?")
             .bind(id)
             .fetch_optional(&self.pool)
             .await
             .map_err(|_| "Storage error")?
-            .ok_or("Connection not found")?;
-        serde_json::from_slice(&self.vault.open(id, &sealed)?)
-            .map_err(|_| "Invalid connection record".into())
+            .ok_or_else(|| "Connection not found".into())
+    }
+    pub(crate) async fn config_with_revision(
+        &self,
+        id: &str,
+    ) -> Result<(ConnectionConfig, Vec<u8>), String> {
+        let sealed = self.connection_revision(id).await?;
+        let config = serde_json::from_slice(&self.vault.open(id, &sealed)?)
+            .map_err(|_| "Invalid connection record")?;
+        Ok((config, sealed))
     }
     pub async fn save(&self, id: &str, config: &ConnectionConfig) -> Result<(), String> {
         let mut conn = self
@@ -112,7 +124,7 @@ impl Store {
     }
     pub async fn list(&self) -> Result<Vec<ConnectionView>, String> {
         let rows = sqlx::query(
-            "SELECT id,status,last_check,last_success,latency_ms,error FROM connections ORDER BY rowid",
+            "SELECT id,sealed,status,last_check,last_success,latency_ms,error FROM connections ORDER BY rowid",
         )
         .fetch_all(&self.pool)
         .await
@@ -120,7 +132,9 @@ impl Store {
         let mut output = Vec::new();
         for row in rows {
             let id: String = row.get("id");
-            let c = self.config(&id).await?;
+            let sealed: Vec<u8> = row.get("sealed");
+            let c: ConnectionConfig = serde_json::from_slice(&self.vault.open(&id, &sealed)?)
+                .map_err(|_| "Invalid connection record")?;
             output.push(ConnectionView {
                 id,
                 status: row.get("status"),
@@ -147,9 +161,17 @@ impl Store {
         }
         Ok(output)
     }
-    pub async fn status(&self, id: &str, error: Option<&str>, latency: i64) {
-        let _ = sqlx::query(
-            "UPDATE connections SET status=?,last_check=?,latency_ms=?,error=?,last_success=CASE WHEN ? IS NULL THEN ? ELSE last_success END WHERE id=?",
+    pub(crate) async fn record_sample(
+        &self,
+        id: &str,
+        revision: &[u8],
+        metric: &Metric,
+        latency: i64,
+    ) -> Result<bool, String> {
+        let error = metric.error.as_deref();
+        let mut tx = self.pool.begin().await.map_err(|_| "Cannot store sample")?;
+        let updated = sqlx::query(
+            "UPDATE connections SET status=?,last_check=?,latency_ms=?,error=?,last_success=CASE WHEN ? IS NULL THEN ? ELSE last_success END WHERE id=? AND sealed=?",
         )
         .bind(if error.is_some_and(|e|e.contains("permission")) {
             "degraded"
@@ -164,15 +186,35 @@ impl Store {
         .bind(error)
         .bind(chrono::Utc::now().timestamp_millis())
         .bind(id)
-        .execute(&self.pool)
-        .await;
+        .bind(revision)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| "Cannot store connection status")?;
+        if updated.rows_affected() != 0 {
+            Self::insert_metric(&mut tx, id, metric).await?;
+        }
+        tx.commit().await.map_err(|_| "Cannot store sample")?;
+        Ok(updated.rows_affected() != 0)
     }
+    #[cfg(test)]
     pub async fn metric(&self, id: &str, metric: &Metric) -> Result<(), String> {
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|_| "Cannot store metric")?;
+        Self::insert_metric(&mut conn, id, metric).await
+    }
+    async fn insert_metric(
+        conn: &mut sqlx::SqliteConnection,
+        id: &str,
+        metric: &Metric,
+    ) -> Result<(), String> {
         sqlx::query("INSERT INTO metrics(connection_id,timestamp,payload) VALUES(?,?,?)")
             .bind(id)
             .bind(metric.timestamp)
             .bind(serde_json::to_string(metric).map_err(|_| "Invalid metric")?)
-            .execute(&self.pool)
+            .execute(conn)
             .await
             .map_err(|_| "Cannot store metric")?;
         Ok(())

@@ -6,6 +6,26 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+#[test]
+fn mongo_bulk_mutations_require_an_explicit_filter() {
+    for (name, mut arguments) in [
+        (
+            "update-many",
+            json!({"connectionId":"fixture","collection":"records","update":{"$set":{"enabled":true}}}),
+        ),
+        (
+            "delete-many",
+            json!({"connectionId":"fixture","collection":"records"}),
+        ),
+    ] {
+        let tool = tools::lookup(name).unwrap();
+        let arguments = arguments.as_object_mut().unwrap();
+        assert!(tools::validate(tool, arguments).is_err());
+        arguments.insert("filter".into(), json!({}));
+        assert!(tools::validate(tool, arguments).is_ok());
+    }
+}
+
 async fn app() -> (AppState, Router, String, String) {
     let store = Store::new(
         "sqlite::memory:",
@@ -217,14 +237,19 @@ async fn protocol_requires_active_token_and_scopes_connection_handles_and_export
     )
     .await;
     assert_eq!(blocked["result"]["isError"], true, "{blocked}");
-    state.mcp.exports.lock().await.insert(
-        "fixture-export".into(),
-        Export {
-            token_id: owner.id,
-            expires_at: future,
-            text: r#"[{"value":42}]"#.into(),
-        },
-    );
+    state
+        .mcp
+        .exports
+        .lock()
+        .expect("export storage lock")
+        .insert(
+            "fixture-export".into(),
+            Export {
+                token_id: owner.id,
+                expires_at: future,
+                text: Some(r#"[{"value":42}]"#.into()),
+            },
+        );
     let resource = json!({"uri":"exported-data://fixture-export"});
     let (_, own) = rpc(&app, &alice, "resources/read", resource.clone()).await;
     assert_eq!(own["result"]["contents"][0]["text"], r#"[{"value":42}]"#);
@@ -524,6 +549,20 @@ async fn mcp_tools_and_permissions_end_to_end() {
     assert!(
         resource["result"]["contents"][0]["text"].is_string(),
         "{resource}"
+    );
+    let (status, rejected) = admin(
+        "PATCH",
+        user_path(0),
+        json!({
+            "db":"admin","user":reader,"password":"fixture-rejected-password",
+            "roles":[{"db":db,"role":"nonexistent_fixture_role"}]
+        }),
+    )
+    .await;
+    assert!(!status.is_success(), "{rejected}");
+    assert_eq!(
+        ok(read, "count", json!({"database":db,"collection":"events"})).await["count"],
+        2
     );
     let (status, changed) = admin("PATCH", user_path(0), json!({
         "db":"admin","user":reader,"password":"fixture-user-rotated","roles":[{"db":db,"role":"read"}]

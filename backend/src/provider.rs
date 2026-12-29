@@ -38,6 +38,10 @@ pub struct MongoProvider {
     pub(crate) copy_gate: Mutex<()>,
     runtime: String,
 }
+pub(crate) enum AccountCommandError {
+    Rejected(String),
+    Unconfirmed(String),
+}
 pub(crate) fn error(e: mongodb::error::Error) -> String {
     use mongodb::error::ErrorKind;
     match e.kind.as_ref() {
@@ -338,6 +342,48 @@ impl MongoProvider {
     ) -> Result<Value, String> {
         let e = self.entry(store, id).await?;
         Ok(value(run(&e.client, db, cmd).await?))
+    }
+    pub(crate) async fn account_command(
+        &self,
+        store: &Store,
+        id: &str,
+        db: &str,
+        cmd: Document,
+    ) -> Result<Value, AccountCommandError> {
+        use AccountCommandError::{Rejected, Unconfirmed};
+        use mongodb::error::ErrorKind;
+        let entry = self.entry(store, id).await.map_err(Rejected)?;
+        match tokio::time::timeout(
+            Duration::from_secs(15),
+            entry.client.database(db).run_command(cmd),
+        )
+        .await
+        {
+            Ok(Ok(reply)) if !reply.contains_key("writeConcernError") => Ok(value(reply)),
+            Ok(Ok(_)) => Err(Unconfirmed(
+                "MongoDB did not acknowledge the account change".into(),
+            )),
+            Ok(Err(err)) => {
+                // These failures reject a user command before it changes the account.
+                let rejected = matches!(
+                    err.kind.as_ref(),
+                    ErrorKind::Authentication { .. } | ErrorKind::InvalidArgument { .. }
+                ) || matches!(
+                    err.kind.as_ref(),
+                    ErrorKind::Command(command)
+                        if matches!(command.code_name.as_str(),
+                            "Unauthorized" | "AuthenticationFailed" | "UserNotFound"
+                            | "RoleNotFound" | "BadValue" | "InvalidOptions"
+                            | "FailedToParse" | "TypeMismatch" | "CommandNotFound")
+                );
+                if rejected {
+                    Err(Rejected(error(err)))
+                } else {
+                    Err(Unconfirmed(error(err)))
+                }
+            }
+            Err(_) => Err(Unconfirmed("MongoDB account change timed out".into())),
+        }
     }
     pub async fn capabilities(&self, store: &Store, id: &str) -> Result<Value, String> {
         let e = self.entry(store, id).await?;
@@ -873,7 +919,7 @@ fn replication_lag(replica: &Document) -> Option<f64> {
 }
 pub fn start_monitor(state: AppState) {
     tokio::spawn(async move {
-        let mut previous = HashMap::<String, Metric>::new();
+        let mut previous = HashMap::<String, (Vec<u8>, Metric)>::new();
         let mut interval = tokio::time::interval(Duration::from_secs(5));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_prune = 0i64;
@@ -895,8 +941,18 @@ pub fn start_monitor(state: AppState) {
             let results = stream::iter(connections.into_iter().filter(|c| c.config.monitoring))
                 .map(|c| {
                     let state = state.clone();
-                    let old = previous.get(&c.id).cloned();
+                    let previous = previous.get(&c.id).cloned();
                     async move {
+                        let (config, revision) = {
+                            let _gate = state.provider.copy_gate.lock().await;
+                            state.store.config_with_revision(&c.id).await.ok()?
+                        };
+                        if !config.monitoring {
+                            return None;
+                        }
+                        let old = previous
+                            .filter(|(old_revision, _)| old_revision == &revision)
+                            .map(|(_, metric)| metric);
                         let start = std::time::Instant::now();
                         let result = if c.config.engine == DatabaseEngine::Postgresql {
                             state
@@ -915,21 +971,11 @@ pub fn start_monitor(state: AppState) {
                                 .await
                         };
                         let m = match result {
-                            Ok(m) => {
-                                state
-                                    .store
-                                    .status(&c.id, None, start.elapsed().as_millis() as i64)
-                                    .await;
-                                m
-                            }
+                            Ok(m) => m,
                             Err(err) => {
                                 state.provider.invalidate(&c.id).await;
                                 state.clickhouse.invalidate(&c.id).await;
                                 state.postgres.invalidate(&c.id).await;
-                                state
-                                    .store
-                                    .status(&c.id, Some(&err), start.elapsed().as_millis() as i64)
-                                    .await;
                                 Metric {
                                     clickhouse: None,
                                     timestamp: now,
@@ -948,16 +994,24 @@ pub fn start_monitor(state: AppState) {
                                 }
                             }
                         };
-                        if state.store.metric(&c.id, &m).await.is_err() {
-                            tracing::error!("Cannot persist monitoring sample");
+                        match state
+                            .store
+                            .record_sample(&c.id, &revision, &m, start.elapsed().as_millis() as i64)
+                            .await
+                        {
+                            Ok(true) => Some((c.id, (revision, m))),
+                            Ok(false) => None,
+                            Err(error) => {
+                                tracing::error!("{error}");
+                                None
+                            }
                         }
-                        (c.id, m)
                     }
                 })
                 .buffer_unordered(4)
                 .collect::<Vec<_>>()
                 .await;
-            for (id, m) in results {
+            for (id, m) in results.into_iter().flatten() {
                 previous.insert(id, m);
             }
             if now - last_prune >= 3600000 {

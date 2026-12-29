@@ -91,7 +91,7 @@ export function Table({
 }) {
   const query = useRows(scope, view, filter);
   const [search, setSearch] = useState("");
-  const canFilter = (query.data?.length ?? 0) > 6;
+  const canFilter = search.length > 0 || (query.data?.length ?? 0) > 6;
   return (
     <Panel
       title={title}

@@ -287,6 +287,18 @@ async fn update_connection(
             .map_err(|_| "Storage unavailable".to_string())?;
         crate::mcp::revoke_instance(&mut tx, &id).await?;
         s.store.save_on(&mut tx, &id, &c).await?;
+        sqlx::query("DELETE FROM metrics WHERE connection_id=?")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "Cannot reset metrics for the new target")?;
+        sqlx::query(
+            "UPDATE connections SET last_check=NULL,last_success=NULL,latency_ms=NULL WHERE id=?",
+        )
+        .bind(&id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| "Cannot reset status for the new target")?;
         tx.commit()
             .await
             .map_err(|_| "Cannot update connection".to_string())?;
@@ -352,7 +364,6 @@ async fn test_connection(
         }
         input.config.preserve(&old);
     }
-    let start = std::time::Instant::now();
     let result = if input.config.engine == DatabaseEngine::Postgresql {
         crate::postgres::test(&input.config).await
     } else if input.config.engine == DatabaseEngine::Clickhouse {
@@ -360,15 +371,6 @@ async fn test_connection(
     } else {
         s.provider.test(&input.config).await
     };
-    if let Some(id) = &input.saved_id {
-        s.store
-            .status(
-                id,
-                result.as_ref().err().map(String::as_str),
-                start.elapsed().as_millis() as i64,
-            )
-            .await;
-    }
     Ok(Json(result?))
 }
 #[utoipa::path(post,path="/api/v1/connections/ssh-fingerprint",request_body=TestRequest,responses((status=200,body=Value)))]
@@ -635,10 +637,28 @@ async fn mutate_mongo_user(
     };
     let (db, cmd) = user_command(input, create)?;
     let _guard = s.mcp.changes.write().await;
-    if password.is_some() && !create {
-        binding.forget(s).await?;
+    if password.is_some() {
+        s.mcp.account_changing(id).await;
     }
-    let result = s.provider.command(&s.store, id, &db, cmd).await?;
+    let result = if password.is_some() && !create {
+        binding.evict_pool(s).await;
+        let result = s.provider.account_command(&s.store, id, &db, cmd).await;
+        match result {
+            Ok(reply) => {
+                binding.forget(s).await?;
+                reply
+            }
+            Err(provider::AccountCommandError::Rejected(error)) => return Err(error),
+            Err(provider::AccountCommandError::Unconfirmed(error)) => {
+                binding.forget(s).await?;
+                return Err(format!(
+                    "{error}. Verify the account before enrolling its password again."
+                ));
+            }
+        }
+    } else {
+        s.provider.command(&s.store, id, &db, cmd).await?
+    };
     if let Some(password) = password {
         let saved = async {
             if create {
@@ -662,15 +682,23 @@ async fn delete_user(
 ) -> ApiResult<Json<Value>> {
     let _guard = s.mcp.changes.write().await;
     let binding = crate::mcp::Binding::new(&id, &input.db, &input.name);
-    // Disable use of the credential while the operation's outcome might be ambiguous.
-    binding.forget(&s).await?;
+    s.mcp.account_changing(&id).await;
+    binding.evict_pool(&s).await;
     let result = async {
-        let response = s
+        let response = match s
             .provider
-            .command(&s.store, &id, &input.db, doc! {"dropUser":input.name})
-            .await?;
+            .account_command(&s.store, &id, &input.db, doc! {"dropUser":input.name})
+            .await
+        {
+            Ok(reply) => reply,
+            Err(provider::AccountCommandError::Rejected(error)) => return Err(error),
+            Err(provider::AccountCommandError::Unconfirmed(error)) => {
+                binding.forget(&s).await?;
+                return Err(format!("{error}. Verify the account before enrolling its password again."));
+            }
+        };
         binding.revoke(&s).await.map_err(|_| {
-            "MongoDB removed the user and MCP credentials were cleared, but Datahelm could not revoke the token records.".to_owned()
+            "MongoDB removed the user, but Datahelm could not clear MCP credentials or revoke the token records.".to_owned()
         })?;
         Ok(response)
     }

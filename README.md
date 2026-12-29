@@ -122,6 +122,8 @@ Configure the client for **Streamable HTTP** at `https://your-datahelm-host/mcp`
 
 The endpoint provides the [25 self-managed MongoDB database tools](https://github.com/mongodb-js/mongodb-mcp-server#mongodb-database-tools) together with the SQL tools for any PostgreSQL or ClickHouse targets in the token. Call `list-connections` to discover target IDs, then include one `connectionId` in every database operation. The selected target supplies the database and cannot be replaced by a free-form database argument. After calling `disconnect`, call `connect` with that target ID to resume operations. Query responses and exports are bounded. `export` returns a token-scoped resource that expires after five minutes or at token expiry, whichever is sooner. Instance removal or retargeting and managed user deletion disable affected access. A password change outside Datahelm requires entering the current password in MCP Access once the saved credential stops working.
 
+MongoDB's `update-many` and `delete-many` tools require an explicit `filter`. An empty object matches the entire collection.
+
 ### Copy a MongoDB database
 
 On **Databases**, select the source database and choose **Copy database**. Select a saved MongoDB destination connection, enter an existing or new destination database name, and type that name again to confirm. After read-only preflight checks, DataHelm drops the entire destination database and copies documents, indexes, collection settings, and views. Destination-only collections disappear. Saved TLS and SSH settings work on both connections; document contents stream as BSON through the backend and are not stored in SQLite or temporary dump files.

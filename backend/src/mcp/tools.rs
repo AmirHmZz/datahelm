@@ -158,14 +158,14 @@ const TOOLS: &[ToolSpec] = &[
         "update-many",
         "Update matching documents, optionally inserting an upsert.",
         "collection",
-        "filter?:ejson update:update upsert?:boolean",
+        "filter:ejson update:update upsert?:boolean",
         false
     ),
     tool!(
         "delete-many",
-        "Delete matching documents. An empty filter matches the entire collection.",
+        "Delete matching documents. Supply an explicit filter. An empty filter matches the entire collection.",
         "collection",
-        "filter?:ejson",
+        "filter:ejson",
         false
     ),
     tool!(
@@ -685,11 +685,7 @@ pub(super) async fn execute(
             json!({"insertedCount":ids.len(),"insertedIds":ids.into_iter().map(|(_, id)| id.into_relaxed_extjson()).collect::<Vec<_>>()})
         }
         "update-many" => {
-            let filter = args
-                .get("filter")
-                .map(document)
-                .transpose()?
-                .unwrap_or_default();
+            let filter = document(&args["filter"])?;
             let update = if args["update"].is_array() {
                 UpdateModifications::Pipeline(documents(&args["update"])?)
             } else {
@@ -703,11 +699,7 @@ pub(super) async fn execute(
             json!({"matchedCount":result.matched_count,"modifiedCount":result.modified_count,"upsertedId":result.upserted_id.map(Bson::into_relaxed_extjson)})
         }
         "delete-many" => {
-            let filter = args
-                .get("filter")
-                .map(document)
-                .transpose()?
-                .unwrap_or_default();
+            let filter = document(&args["filter"])?;
             let result = coll.delete_many(filter).await.map_err(error)?;
             json!({"deletedCount":result.deleted_count})
         }

@@ -592,10 +592,14 @@ impl ClickHouseProvider {
             return Err("The original query is no longer running".into());
         }
         // KILL's WHERE is evaluated against system.processes, including start identity.
-        let _: Vec<Value> = self
+        let cancelled: Vec<Value> = self
             .rows(store, id, &format!("KILL QUERY WHERE {filter} SYNC"))
             .await?;
-        Ok(())
+        match cancelled.as_slice() {
+            [] => Err("The original query is no longer running".into()),
+            [row] if row["kill_status"] == "finished" => Ok(()),
+            _ => Err("ClickHouse did not confirm cancellation. Refresh active queries".into()),
+        }
     }
 }
 #[derive(Serialize, Deserialize)]

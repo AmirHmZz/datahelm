@@ -274,9 +274,8 @@ export default function App() {
         queryFn: () => api<Connection[]>("/connections"),
         staleTime: 0,
       });
+      void query.resetQueries({ predicate: (q) => q.queryKey[1] === id });
       navigate("overview", id, null);
-      query.removeQueries({ queryKey: ["postgresql", id] });
-      void query.invalidateQueries({ queryKey: ["capabilities", id] });
       setToast("Connection saved");
     } catch (e) {
       setError(
